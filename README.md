@@ -8,6 +8,9 @@ A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for r
   - **Independent History & Model:** Each session tracks its own conversation log and assigned model (persisted as JSON under `sessions/`).
   - **Background Status:** Processing indicators (`⠋ Thinking...`) and `last_status` stay scoped strictly to the session running the prompt.
   - **Session Management:** Create (`Ctrl+N` / `/new`), rename inline (`Ctrl+R` or `F2` / `/rename`), clear (`Ctrl+L` / `/clear`), or close and delete (`Ctrl+D` / `/close`) sessions directly inside the TUI.
+- **Scrollable Prompt Input & Cursor Navigation:** Long prompts never clip against the terminal border.
+  - **Horizontal Scrolling Window:** Keeps the visible slice of your prompt centered around the cursor as you type past the right edge.
+  - **Full Mid-Line Editing:** Move back and forth with `←` / `→`, jump with `Home` / `End`, and insert or remove characters anywhere using `Backspace` and `Delete`.
 - **Configurable Model Directory (`models_dir`):** Point `ai-dealer` at any Linux or Windows folder containing standalone `*.gguf` files.
   - **Inline Path Input (`Ctrl+P`):** Press `Ctrl+P` or run `/models-dir <path>` to enter a path (supports `~` expansion on both Linux and Windows).
   - **Persistent & Immediate Rescan:** Saves the path to `ui_config.json` and immediately rescans the folder alongside Ollama's API models.
@@ -91,6 +94,8 @@ ai-dealer
 | --- | --- | --- |
 | `Tab` | Cycle focus across panes (`Sessions` → `Dir` → `Center` → `System` → `Models` → `Terminal`) | Global |
 | `1` / `2` | Switch center pane between `LLM Terminal` and `Editor` | When not typing in `Center`/`Terminal` |
+| `←` / `→` / `Home` / `End` | Move cursor inside the prompt box (auto-scrolls horizontally) | `LLM Terminal` prompt |
+| `Backspace` / `Delete` | Delete character before / at cursor | `LLM Terminal` prompt |
 | `Ctrl+N` | Create a new session | Global |
 | `Ctrl+D` | Close and delete the current session | Global |
 | `Ctrl+R` or `F2` | Rename the current session inline (`Enter` to save, `Esc` to cancel) | Global |
@@ -127,4 +132,30 @@ Inside the data root:
 | `left_col_pct` / `center_col_pct` / `right_col_pct` | `24` / `48` / `28` | Horizontal column width percentages |
 | `sessions_pct` / `dir_pct` / `terminal_min_height` | `28` / `32` / `8` | Left column vertical layout |
 | `system_height` / `models_pct` / `status_min_height` | `9` / `45` / `7` | Right column vertical layout |
-|
+| `focus_color` / `border_color` / `accent_color` | `"cyan"` / `"darkgray"` / `"green"` | Pane borders and highlight colors |
+| `status_bar_bg` / `status_bar_fg` | `"cyan"` / `"black"` | Bottom shortcut bar colors |
+| `ollama_url` | `"http://127.0.0.1:11434"` | Local or remote Ollama server URL |
+| `default_gpu_layers` | `18` | Layers offloaded to GPU (`num_gpu`) |
+| `default_ram_limit_gb` | `8` | Displayed RAM offload cap |
+| `default_num_ctx` | `2048` | Context window token limit |
+| `default_num_predict` | `512` | Max tokens generated per reply |
+
+### Example `models_dir` Paths
+
+- **Linux:** `~/models` or `/mnt/data/llm-models`
+- **Windows:** `C:\Users\YourName\models` or `D:/AI/models`
+
+## Notes on the Mini Terminal
+
+The built-in mini terminal runs non-interactive shell commands (`stdin` is closed and control characters are stripped so output does not corrupt the TUI). Run password-prompting commands like `sudo systemctl restart ollama` in an external terminal window. On Windows, both `clear` and `cls` clear the mini terminal.
+
+## Troubleshooting
+
+- **`Ollama unreachable` / `OFFLINE` on long prompts:** Check `journalctl -u ollama -n 50 --no-pager` (Linux). If you see a timeout instead of a crash, lower `default_num_predict` in `ui_config.json` and press `Ctrl+U`.
+- **Inspect VRAM vs. RAM split:** Run `ollama ps` inside the mini terminal to see what percentage of the loaded model is running on GPU vs. CPU/RAM.
+- **Custom `models_dir` shows no local models:** Verify the path exists, contains `*.gguf` files (case-insensitive), and press `Ctrl+U` to reload.
+- **Check running Ollama processes:** Run `pgrep -af ollama` (Linux) or check Task Manager (Windows) to ensure no duplicate servers are competing for port `11434`.
+
+## License
+
+Original Rust source code in this repository is intended to be shared under the MIT License (add a `LICENSE` file if not yet included).

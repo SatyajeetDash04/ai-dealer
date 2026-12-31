@@ -210,14 +210,17 @@ fn main() -> io::Result<()> {
                             FocusPane::Center => match app.center_tab {
                                 CenterTab::LlmTerminal => match key.code {
                                     KeyCode::Enter => app.submit_chat(),
-                                    KeyCode::Backspace => {
-                                        app.chat_input.pop();
-                                    }
+                                    KeyCode::Backspace => app.chat_input_backspace(),
+                                    KeyCode::Delete => app.chat_input_delete(),
+                                    KeyCode::Left => app.chat_cursor_left(),
+                                    KeyCode::Right => app.chat_cursor_right(),
+                                    KeyCode::Home => app.chat_cursor_home(),
+                                    KeyCode::End => app.chat_cursor_end(),
                                     KeyCode::Up => app.scroll_up(2),
                                     KeyCode::Down => app.scroll_down(2),
                                     KeyCode::PageUp => app.scroll_up(10),
                                     KeyCode::PageDown => app.scroll_down(10),
-                                    KeyCode::Char(c) => app.chat_input.push(c),
+                                    KeyCode::Char(c) => app.chat_input_insert(c),
                                     _ => {}
                                 },
                                 CenterTab::Editor => match key.code {

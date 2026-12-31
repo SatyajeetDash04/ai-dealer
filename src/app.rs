@@ -154,6 +154,8 @@ pub struct App {
     pub chat_scroll: u16,
     pub auto_scroll: bool,
     pub chat_input: String,
+    pub chat_cursor: usize,
+    pub chat_input_scroll: usize,
     pub models: Vec<LocalModel>,
     pub ollama_online: bool,
     pub spinner_tick: usize,
@@ -194,6 +196,8 @@ impl App {
             chat_scroll: 0,
             auto_scroll: true,
             chat_input: String::new(),
+            chat_cursor: 0,
+            chat_input_scroll: 0,
             models,
             ollama_online: false,
             spinner_tick: 0,
@@ -213,6 +217,51 @@ impl App {
         app.refresh_dir();
         app.check_ollama_status();
         app
+    }
+
+    pub fn chat_input_insert(&mut self, c: char) {
+        let byte_idx = self
+            .chat_input
+            .char_indices()
+            .nth(self.chat_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.chat_input.len());
+        self.chat_input.insert(byte_idx, c);
+        self.chat_cursor += 1;
+    }
+
+    pub fn chat_input_backspace(&mut self) {
+        if self.chat_cursor > 0 {
+            self.chat_cursor -= 1;
+            if let Some((byte_idx, _)) = self.chat_input.char_indices().nth(self.chat_cursor) {
+                self.chat_input.remove(byte_idx);
+            }
+        }
+    }
+
+    pub fn chat_input_delete(&mut self) {
+        if let Some((byte_idx, _)) = self.chat_input.char_indices().nth(self.chat_cursor) {
+            self.chat_input.remove(byte_idx);
+        }
+    }
+
+    pub fn chat_cursor_left(&mut self) {
+        self.chat_cursor = self.chat_cursor.saturating_sub(1);
+    }
+
+    pub fn chat_cursor_right(&mut self) {
+        let len = self.chat_input.chars().count();
+        if self.chat_cursor < len {
+            self.chat_cursor += 1;
+        }
+    }
+
+    pub fn chat_cursor_home(&mut self) {
+        self.chat_cursor = 0;
+    }
+
+    pub fn chat_cursor_end(&mut self) {
+        self.chat_cursor = self.chat_input.chars().count();
     }
 
     pub fn reload_config(&mut self) {
@@ -625,6 +674,8 @@ impl App {
             return;
         }
         self.chat_input.clear();
+        self.chat_cursor = 0;
+        self.chat_input_scroll = 0;
         self.auto_scroll = true;
 
         if prompt == "/clear" {

@@ -503,33 +503,60 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     f.render_widget(history, chunks[0]);
 
     f.render_widget(Clear, chunks[1]);
-    let (input_text, prompt_title, border_style) = if app.renaming_session {
+    let (full_text, cursor_pos, prompt_title, border_style) = if app.renaming_session {
         (
             app.rename_buffer.as_str(),
+            app.rename_buffer.chars().count(),
             " Rename Session (Enter: Save | Esc: Cancel) ",
             Style::default().fg(Color::Yellow),
         )
     } else if app.editing_models_dir {
         (
             app.models_dir_buffer.as_str(),
+            app.models_dir_buffer.chars().count(),
             " Models Dir Path - Linux/Windows (Enter: Save | Esc: Cancel) ",
             Style::default().fg(Color::Yellow),
         )
     } else if is_thinking {
         (
             app.chat_input.as_str(),
+            app.chat_cursor,
             " Prompt (This session is processing...) ",
             pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     } else {
         (
             app.chat_input.as_str(),
+            app.chat_cursor,
             " Prompt (Enter: Send | /models-dir | /model | /new | /rename | /close) ",
             pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     };
 
-    let input = Paragraph::new(input_text).block(
+    // Horizontal scrolling window for the prompt box
+    let inner_w = chunks[1].width.saturating_sub(2).max(1) as usize;
+    let total_chars = full_text.chars().count();
+    let max_visible = inner_w;
+
+    let scroll = if !app.renaming_session && !app.editing_models_dir {
+        if cursor_pos < app.chat_input_scroll {
+            app.chat_input_scroll = cursor_pos;
+        } else if cursor_pos >= app.chat_input_scroll + max_visible {
+            app.chat_input_scroll = cursor_pos.saturating_sub(max_visible - 1);
+        }
+        if total_chars < max_visible {
+            app.chat_input_scroll = 0;
+        } else if app.chat_input_scroll > total_chars - max_visible + 1 {
+            app.chat_input_scroll = total_chars - max_visible + 1;
+        }
+        app.chat_input_scroll
+    } else {
+        total_chars.saturating_sub(max_visible - 1)
+    };
+
+    let visible_text: String = full_text.chars().skip(scroll).take(max_visible).collect();
+
+    let input = Paragraph::new(visible_text).block(
         Block::default()
             .title(prompt_title)
             .borders(Borders::ALL)
@@ -538,10 +565,11 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     f.render_widget(input, chunks[1]);
 
     if app.focus == FocusPane::Center {
+        let visual_col = cursor_pos.saturating_sub(scroll) as u16;
         let cursor_x = chunks[1]
             .x
             .saturating_add(1)
-            .saturating_add(input_text.chars().count() as u16)
+            .saturating_add(visual_col)
             .min(chunks[1].x + chunks[1].width.saturating_sub(2));
         let cursor_y = chunks[1].y.saturating_add(1);
         f.set_cursor_position((cursor_x, cursor_y));
