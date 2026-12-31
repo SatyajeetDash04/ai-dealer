@@ -149,6 +149,12 @@ fn draw_dir(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
 fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let active_model = app.active_model().to_string();
+    let active_color = if active_model == "None" {
+        Color::DarkGray
+    } else {
+        Color::White
+    };
+
     let mut items: Vec<ListItem> = vec![ListItem::new(Line::from(vec![
         Span::styled(
             "● ACTIVE: ",
@@ -157,7 +163,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
         Span::styled(
             active_model.clone(),
             Style::default()
-                .fg(Color::White)
+                .fg(active_color)
                 .add_modifier(Modifier::BOLD),
         ),
     ]))];

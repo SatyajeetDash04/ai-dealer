@@ -280,9 +280,13 @@ impl App {
     }
 
     pub fn active_model(&self) -> &str {
+        if self.models.is_empty() {
+            return "None";
+        }
         self.current_session()
             .map(|s| s.model.as_str())
-            .unwrap_or("qwen2.5-coder:3b")
+            .filter(|m| self.models.iter().any(|local| local.name == *m))
+            .unwrap_or("None")
     }
 
     pub fn current_is_thinking(&self) -> bool {
