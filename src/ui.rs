@@ -1,4 +1,5 @@
 use crate::app::{App, CenterTab, FocusPane};
+use crate::config::UiConfig;
 use crate::sessions::data_root;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -9,6 +10,8 @@ use ratatui::{
 };
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    let cfg = app.config.clone();
+
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(1)])
@@ -17,27 +20,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(24), // Left: Sessions / Dir / Mini Terminal
-            Constraint::Percentage(48), // Center: LLM Terminal / Editor
-            Constraint::Percentage(28), // Right: System / Models / Status
+            Constraint::Percentage(cfg.left_col_pct),
+            Constraint::Percentage(cfg.center_col_pct),
+            Constraint::Percentage(cfg.right_col_pct),
         ])
         .split(root[0]);
 
     let left = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage(28), // Sessions
-            Constraint::Percentage(32), // Current Dir
-            Constraint::Min(8),         // Mini Terminal (left bottom)
+            Constraint::Percentage(cfg.sessions_pct),
+            Constraint::Percentage(cfg.dir_pct),
+            Constraint::Min(cfg.terminal_min_height),
         ])
         .split(cols[0]);
 
     let right = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(9),      // System (compact)
-            Constraint::Percentage(45), // Models (friendly names)
-            Constraint::Min(7),         // Status section
+            Constraint::Length(cfg.system_height),
+            Constraint::Percentage(cfg.models_pct),
+            Constraint::Min(cfg.status_min_height),
         ])
         .split(cols[2]);
 
@@ -48,25 +51,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.rects.models = right[1];
     app.rects.status = right[2];
 
-    draw_sessions(f, app, left[0]);
-    draw_dir(f, app, left[1]);
-    draw_terminal(f, app, left[2]);
-    draw_center_panel(f, app, cols[1]);
-    draw_system(f, app, right[0]);
-    draw_models(f, app, right[1]);
-    draw_status_panel(f, app, right[2]);
-    draw_status_bar(f, app, root[1]);
+    draw_sessions(f, app, left[0], &cfg);
+    draw_dir(f, app, left[1], &cfg);
+    draw_terminal(f, app, left[2], &cfg);
+    draw_center_panel(f, app, cols[1], &cfg);
+    draw_system(f, app, right[0], &cfg);
+    draw_models(f, app, right[1], &cfg);
+    draw_status_panel(f, app, right[2], &cfg);
+    draw_status_bar(f, &cfg, root[1]);
 }
 
-fn pane_border_style(focused: bool) -> Style {
+fn pane_border_style(focused: bool, cfg: &UiConfig) -> Style {
     if focused {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(UiConfig::parse_color(&cfg.focus_color, Color::Cyan))
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(UiConfig::parse_color(&cfg.border_color, Color::DarkGray))
     }
 }
 
-fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
+fn draw_sessions(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     let spinner = app.spinner_char();
     let items: Vec<ListItem> = app
         .visible_session_indices()
@@ -104,12 +107,13 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .title(title)
             .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Sessions)),
+            .border_style(pane_border_style(app.focus == FocusPane::Sessions, cfg)),
     );
     f.render_widget(list, area);
 }
 
-fn draw_dir(f: &mut Frame, app: &App, area: Rect) {
+fn draw_dir(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
     let items: Vec<ListItem> = app
         .dir_entries
         .iter()
@@ -117,7 +121,7 @@ fn draw_dir(f: &mut Frame, app: &App, area: Rect) {
         .map(|(i, (name, is_dir))| {
             let icon = if *is_dir { "▸ " } else { "  " };
             let mut style = if *is_dir {
-                Style::default().fg(Color::Cyan)
+                Style::default().fg(focus_color)
             } else {
                 Style::default().fg(Color::White)
             };
@@ -138,19 +142,18 @@ fn draw_dir(f: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .title(format!(" Dir: {dir_name} "))
             .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Dir)),
+            .border_style(pane_border_style(app.focus == FocusPane::Dir, cfg)),
     );
     f.render_widget(list, area);
 }
 
-fn draw_models(f: &mut Frame, app: &App, area: Rect) {
+fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let active_model = app.active_model().to_string();
     let mut items: Vec<ListItem> = vec![ListItem::new(Line::from(vec![
         Span::styled(
             "● ACTIVE: ",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             active_model.clone(),
@@ -171,7 +174,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect) {
             let is_active = m.name == active_model;
             let prefix = if is_active { "★ " } else { "• " };
             let style = if is_active {
-                Style::default().fg(Color::Green)
+                Style::default().fg(accent)
             } else {
                 Style::default().fg(Color::White)
             };
@@ -185,18 +188,19 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .title(" Models (Click to switch) ")
             .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Models)),
+            .border_style(pane_border_style(app.focus == FocusPane::Models, cfg)),
     );
     f.render_widget(list, area);
 }
 
-fn draw_status_panel(f: &mut Frame, app: &App, area: Rect) {
+fn draw_status_panel(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+
     let ollama_span = if app.ollama_online {
         Span::styled(
             "ONLINE",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         )
     } else {
         Span::styled(
@@ -213,7 +217,7 @@ fn draw_status_panel(f: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled("Idle", Style::default().fg(Color::Cyan))
+        Span::styled("Idle", Style::default().fg(focus_color))
     };
 
     let session_title = app
@@ -251,12 +255,15 @@ fn draw_status_panel(f: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .title(" Status ")
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray)),
+            .border_style(pane_border_style(false, cfg)),
     );
     f.render_widget(p, area);
 }
 
-fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -283,7 +290,7 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
 
     let title_style = if app.focus == FocusPane::Terminal {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(focus_color)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
@@ -300,11 +307,11 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
         header_cols[0],
     );
     f.render_widget(
-        Paragraph::new("[+]").style(Style::default().fg(Color::Black).bg(Color::Green)),
+        Paragraph::new("[+]").style(Style::default().fg(Color::Black).bg(accent)),
         header_cols[1],
     );
     f.render_widget(
-        Paragraph::new("[⇄]").style(Style::default().fg(Color::Black).bg(Color::Cyan)),
+        Paragraph::new("[⇄]").style(Style::default().fg(Color::Black).bg(focus_color)),
         header_cols[2],
     );
 
@@ -332,7 +339,7 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
     let out_block = Paragraph::new(visible_lines).block(
         Block::default()
             .borders(Borders::LEFT | Borders::RIGHT | Borders::TOP)
-            .border_style(pane_border_style(app.focus == FocusPane::Terminal)),
+            .border_style(pane_border_style(app.focus == FocusPane::Terminal, cfg)),
     );
     f.render_widget(out_block, chunks[1]);
 
@@ -352,7 +359,7 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
         Block::default()
             .title(" Shell ")
             .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Terminal)),
+            .border_style(pane_border_style(app.focus == FocusPane::Terminal, cfg)),
     );
     f.render_widget(input_widget, chunks[2]);
 
@@ -367,7 +374,8 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_center_panel(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_center_panel(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
@@ -392,27 +400,30 @@ fn draw_center_panel(f: &mut Frame, app: &mut App, area: Rect) {
         .select(selected_idx)
         .highlight_style(
             Style::default()
-                .fg(Color::Cyan)
+                .fg(focus_color)
                 .add_modifier(Modifier::BOLD),
         )
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(pane_border_style(app.focus == FocusPane::Center)),
+                .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
         );
     f.render_widget(tabs, chunks[0]);
 
     match app.center_tab {
-        CenterTab::LlmTerminal => draw_chat(f, app, chunks[1]),
+        CenterTab::LlmTerminal => draw_chat(f, app, chunks[1], cfg),
         CenterTab::Editor => {
             app.rects.center_body = chunks[1];
             app.rects.chat_input = Rect::default();
-            draw_editor(f, app, chunks[1]);
+            draw_editor(f, app, chunks[1], cfg);
         }
     }
 }
 
-fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(3)])
@@ -428,8 +439,8 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(session) = app.sessions.get(app.selected_session) {
         for msg in &session.messages {
             let (label, color) = match msg.role.as_str() {
-                "user" => ("you> ", Color::Green),
-                "assistant" => ("llm> ", Color::Cyan),
+                "user" => ("you> ", accent),
+                "assistant" => ("llm> ", focus_color),
                 _ => ("sys> ", Color::Yellow),
             };
             lines.push(Line::from(vec![
@@ -448,7 +459,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
             Span::styled(
                 "llm> ",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(focus_color)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
@@ -488,12 +499,12 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
             Block::default()
                 .title(format!(" LLM Terminal ({active_model}) "))
                 .borders(Borders::ALL)
-                .border_style(pane_border_style(app.focus == FocusPane::Center)),
+                .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
         );
     f.render_widget(history, chunks[0]);
 
     f.render_widget(Clear, chunks[1]);
-    let (input_text, prompt_title, border_color) = if app.renaming_session {
+    let (input_text, prompt_title, border_style) = if app.renaming_session {
         (
             app.rename_buffer.as_str(),
             " Rename Session (Enter: Save | Esc: Cancel) ",
@@ -503,13 +514,13 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         (
             app.chat_input.as_str(),
             " Prompt (This session is processing...) ",
-            pane_border_style(app.focus == FocusPane::Center),
+            pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     } else {
         (
             app.chat_input.as_str(),
-            " Prompt (Enter: Send | /new | /rename | /clear | /model) ",
-            pane_border_style(app.focus == FocusPane::Center),
+            " Prompt (Enter: Send | /new | /rename | /close | /clear | /model) ",
+            pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     };
 
@@ -517,7 +528,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         Block::default()
             .title(prompt_title)
             .borders(Borders::ALL)
-            .border_style(border_color),
+            .border_style(border_style),
     );
     f.render_widget(input, chunks[1]);
 
@@ -532,13 +543,13 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_editor(f: &mut Frame, app: &App, area: Rect) {
+fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     let text = app.editor.lines.join("\n");
     let p = Paragraph::new(text).block(
         Block::default()
             .title(format!(" Editor: {} ", app.editor.filename))
             .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Center)),
+            .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
     );
     f.render_widget(p, area);
 
@@ -557,7 +568,10 @@ fn draw_editor(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn draw_system(f: &mut Frame, app: &App, area: Rect) {
+fn draw_system(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+
     let inner = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -572,7 +586,7 @@ fn draw_system(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .title(" System ")
         .borders(Borders::ALL)
-        .border_style(pane_border_style(app.focus == FocusPane::System));
+        .border_style(pane_border_style(app.focus == FocusPane::System, cfg));
     f.render_widget(block, area);
 
     let cpu_ratio = (app.stats.cpu_pct / 100.0).clamp(0.0, 1.0) as f64;
@@ -580,7 +594,7 @@ fn draw_system(f: &mut Frame, app: &App, area: Rect) {
         Gauge::default()
             .label(format!("CPU {:.1}%", app.stats.cpu_pct))
             .ratio(cpu_ratio)
-            .gauge_style(Style::default().fg(Color::Green)),
+            .gauge_style(Style::default().fg(accent)),
         inner[0],
     );
 
@@ -612,7 +626,7 @@ fn draw_system(f: &mut Frame, app: &App, area: Rect) {
                 app.stats.vram_used_mb, app.stats.vram_total_mb
             ))
             .ratio(vram_ratio)
-            .gauge_style(Style::default().fg(Color::Cyan)),
+            .gauge_style(Style::default().fg(focus_color)),
         inner[2],
     );
 
@@ -627,10 +641,12 @@ fn draw_system(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn draw_status_bar(f: &mut Frame, _app: &App, area: Rect) {
+fn draw_status_bar(f: &mut Frame, cfg: &UiConfig, area: Rect) {
+    let fg = UiConfig::parse_color(&cfg.status_bar_fg, Color::Black);
+    let bg = UiConfig::parse_color(&cfg.status_bar_bg, Color::Cyan);
     let bar = Paragraph::new(
-        " Tab: Pane | Ctrl+N: New Chat | Ctrl+R: Rename | Ctrl+T: New Term | Ctrl+L: Clear | Ctrl+H: Hist | Ctrl+Q: Quit ",
+        " Tab: Pane | Ctrl+N: New | Ctrl+D: Close | Ctrl+R: Rename | Ctrl+U: Reload UI | Ctrl+Q: Quit ",
     )
-    .style(Style::default().fg(Color::Black).bg(Color::Cyan));
+    .style(Style::default().fg(fg).bg(bg));
     f.render_widget(bar, area);
 }

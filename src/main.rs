@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod editor;
 mod models;
 mod sessions;
@@ -71,6 +72,10 @@ fn main() -> io::Result<()> {
                         match key.code {
                             KeyCode::Char('q') => {
                                 app.should_quit = true;
+                                continue;
+                            }
+                            KeyCode::Char('u') => {
+                                app.reload_config();
                                 continue;
                             }
                             KeyCode::Char('l') => {
