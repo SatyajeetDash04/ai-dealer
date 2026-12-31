@@ -45,7 +45,7 @@ A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for r
 ### Build and install with Cargo (recommended — Linux & Windows)
 
 ```bash
-git clone [https://github.com/MrHyde04/ai-dealer.git](https://github.com/MrHyde04/ai-dealer.git)
+git clone [https://github.com/SatyajeetDash04/ai-dealer.git](https://github.com/SatyajeetDash04/ai-dealer.git)
 cd ai-dealer
 cargo install --path .
 ```
@@ -57,7 +57,7 @@ This compiles the release binary and installs it to `~/.cargo/bin/ai-dealer` (or
 If `~/.cargo/bin` is not in your `PATH` or you want the command available for all users:
 
 ```bash
-git clone [https://github.com/MrHyde04/ai-dealer.git](https://github.com/MrHyde04/ai-dealer.git)
+git clone [https://github.com/SatyajeetDash04/ai-dealer.git](https://github.com/SatyajeetDash04/ai-dealer.git)
 cd ai-dealer
 cargo build --release
 sudo cp target/release/ai-dealer /usr/local/bin/ai-dealer
