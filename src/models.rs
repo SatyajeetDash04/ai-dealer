@@ -1,6 +1,5 @@
-use crate::sessions::data_root;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct LocalModel {
@@ -10,15 +9,16 @@ pub struct LocalModel {
     pub source: String, // "ollama" | "local"
 }
 
-pub fn scan_models() -> Vec<LocalModel> {
+pub fn scan_models(ollama_url: &str, models_dir: &Path) -> Vec<LocalModel> {
     let mut models = Vec::new();
+    let tags_url = format!("{}/api/tags", ollama_url.trim_end_matches('/'));
 
-    // 1. Fetch friendly model names from Ollama API (no SHA-256 hashes exposed)
+    // 1. Fetch friendly model names from Ollama API
     if let Ok(client) = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_millis(800))
         .build()
     {
-        if let Ok(res) = client.get("http://127.0.0.1:11434/api/tags").send() {
+        if let Ok(res) = client.get(&tags_url).send() {
             if let Ok(val) = res.json::<serde_json::Value>() {
                 if let Some(arr) = val["models"].as_array() {
                     for m in arr {
@@ -40,12 +40,16 @@ pub fn scan_models() -> Vec<LocalModel> {
         }
     }
 
-    // 2. Scan isolated ~/.local/share/ai-dealer/models/*.gguf
-    let local_dir = data_root().join("models");
-    if let Ok(entries) = fs::read_dir(local_dir) {
+    // 2. Scan the configured models directory for standalone *.gguf files
+    if let Ok(entries) = fs::read_dir(models_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("gguf") {
+            if path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("gguf"))
+                .unwrap_or(false)
+            {
                 let name = path
                     .file_name()
                     .and_then(|s| s.to_str())

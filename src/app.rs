@@ -1,3 +1,4 @@
+use crate::config::UiConfig;
 use crate::editor::SimpleEditor;
 use crate::models::{scan_models, LocalModel};
 use crate::sessions::{
@@ -61,7 +62,7 @@ impl MiniTerminal {
         if cmd.is_empty() {
             return;
         }
-        if cmd == "clear" {
+        if cmd == "clear" || cmd == "cls" {
             self.output.clear();
             self.scroll = 0;
             return;
@@ -85,15 +86,26 @@ impl MiniTerminal {
             return;
         }
 
-        match Command::new("sh")
+        #[cfg(target_os = "windows")]
+        let output = Command::new("cmd")
+            .args(["/C", &cmd])
+            .current_dir(&self.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output();
+
+        #[cfg(not(target_os = "windows"))]
+        let output = Command::new("sh")
             .arg("-c")
             .arg(&cmd)
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
-        {
+            .output();
+
+        match output {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -129,6 +141,7 @@ pub struct UiRects {
 }
 
 pub struct App {
+    pub config: UiConfig,
     pub focus: FocusPane,
     pub center_tab: CenterTab,
     pub sessions: Vec<Session>,
@@ -136,6 +149,8 @@ pub struct App {
     pub show_history: bool,
     pub renaming_session: bool,
     pub rename_buffer: String,
+    pub editing_models_dir: bool,
+    pub models_dir_buffer: String,
     pub chat_scroll: u16,
     pub auto_scroll: bool,
     pub chat_input: String,
@@ -158,9 +173,15 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
+        let config = UiConfig::load();
         let start_dir = data_root();
         let first_term = MiniTerminal::new(1, start_dir.clone());
+        let models = scan_models(&config.ollama_url, &config.resolved_models_dir());
+        let gpu_layers = config.default_gpu_layers;
+        let ram_limit_gb = config.default_ram_limit_gb;
+
         let mut app = Self {
+            config,
             focus: FocusPane::Center,
             center_tab: CenterTab::LlmTerminal,
             sessions: load_sessions(),
@@ -168,18 +189,20 @@ impl App {
             show_history: true,
             renaming_session: false,
             rename_buffer: String::new(),
+            editing_models_dir: false,
+            models_dir_buffer: String::new(),
             chat_scroll: 0,
             auto_scroll: true,
             chat_input: String::new(),
-            models: scan_models(),
+            models,
             ollama_online: false,
             spinner_tick: 0,
             llm_rxs: HashMap::new(),
             current_dir: start_dir,
             dir_entries: Vec::new(),
             selected_dir_idx: 0,
-            ram_limit_gb: 8,
-            gpu_layers: 18,
+            ram_limit_gb,
+            gpu_layers,
             stats: SysStats::default(),
             editor: SimpleEditor::default(),
             terminals: vec![first_term],
@@ -190,6 +213,17 @@ impl App {
         app.refresh_dir();
         app.check_ollama_status();
         app
+    }
+
+    pub fn reload_config(&mut self) {
+        self.config = UiConfig::load();
+        self.gpu_layers = self.config.default_gpu_layers;
+        self.ram_limit_gb = self.config.default_ram_limit_gb;
+        self.models = scan_models(&self.config.ollama_url, &self.config.resolved_models_dir());
+        self.check_ollama_status();
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.last_status = "Reloaded ui_config.json".into();
+        }
     }
 
     pub fn current_session(&self) -> Option<&Session> {
@@ -218,6 +252,7 @@ impl App {
         if let Some(session) = self.current_session() {
             self.rename_buffer = session.title.clone();
             self.renaming_session = true;
+            self.editing_models_dir = false;
             self.focus = FocusPane::Center;
             self.center_tab = CenterTab::LlmTerminal;
         }
@@ -239,6 +274,64 @@ impl App {
     pub fn cancel_rename(&mut self) {
         self.renaming_session = false;
         self.rename_buffer.clear();
+    }
+
+    pub fn start_edit_models_dir(&mut self) {
+        self.models_dir_buffer = self.config.models_dir.clone();
+        self.editing_models_dir = true;
+        self.renaming_session = false;
+        self.focus = FocusPane::Center;
+        self.center_tab = CenterTab::LlmTerminal;
+    }
+
+    pub fn finish_edit_models_dir(&mut self) {
+        let raw = self.models_dir_buffer.trim().to_string();
+        self.editing_models_dir = false;
+        self.models_dir_buffer.clear();
+        if !raw.is_empty() {
+            self.set_models_dir(&raw);
+        }
+    }
+
+    pub fn cancel_edit_models_dir(&mut self) {
+        self.editing_models_dir = false;
+        self.models_dir_buffer.clear();
+    }
+
+    pub fn set_models_dir(&mut self, new_path: &str) {
+        let trimmed = new_path.trim().trim_matches('"').trim_matches('\'');
+        if trimmed.is_empty() {
+            return;
+        }
+
+        self.config.models_dir = trimmed.to_string();
+        self.config.save();
+
+        let resolved = self.config.resolved_models_dir();
+        self.models = scan_models(&self.config.ollama_url, &resolved);
+
+        let msg = if resolved.is_dir() {
+            format!(
+                "Saved models_dir to ui_config.json: {} ({} model(s) loaded)",
+                resolved.display(),
+                self.models.len()
+            )
+        } else {
+            format!(
+                "Saved models_dir: {} (warning: directory not found yet)",
+                resolved.display()
+            )
+        };
+
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.last_status = "Updated models_dir".into();
+            session.messages.push(ChatMessage {
+                role: "system".into(),
+                content: msg,
+            });
+            save_session(session);
+            self.auto_scroll = true;
+        }
     }
 
     pub fn close_session(&mut self) {
@@ -282,12 +375,13 @@ impl App {
     }
 
     pub fn check_ollama_status(&mut self) {
+        let tags_url = format!("{}/api/tags", self.config.ollama_url.trim_end_matches('/'));
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(600))
             .build();
         self.ollama_online = match client {
             Ok(c) => c
-                .get("http://127.0.0.1:11434/api/tags")
+                .get(&tags_url)
                 .send()
                 .map(|r| r.status().is_success())
                 .unwrap_or(false),
@@ -510,7 +604,6 @@ impl App {
             }
         } else if in_rect(self.rects.models) {
             self.focus = FocusPane::Models;
-            // Row 0 inside border is "• ACTIVE: ...", models start at row 1
             if row > self.rects.models.y + 1 {
                 let idx = (row - self.rects.models.y - 2) as usize;
                 if let Some(m) = self.models.get(idx).map(|m| m.name.clone()) {
@@ -540,6 +633,10 @@ impl App {
         }
         if prompt == "/close" {
             self.close_session();
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/models-dir ") {
+            self.set_models_dir(rest);
             return;
         }
         if let Some(rest) = prompt.strip_prefix("/new") {
@@ -578,7 +675,6 @@ impl App {
                 session.last_status = "Processing prompt...".into();
                 save_session(session);
 
-                // Sliding window: keep only the last 10 user/assistant messages
                 let all_msgs: Vec<serde_json::Value> = session
                     .messages
                     .iter()
@@ -599,6 +695,9 @@ impl App {
         self.llm_rxs.insert(session_id.clone(), rx);
 
         let gpu_layers = self.gpu_layers;
+        let num_ctx = self.config.default_num_ctx;
+        let num_predict = self.config.default_num_predict;
+        let chat_url = format!("{}/api/chat", self.config.ollama_url.trim_end_matches('/'));
 
         thread::spawn(move || {
             let client = reqwest::blocking::Client::builder()
@@ -612,12 +711,12 @@ impl App {
                         "messages": messages,
                         "stream": false,
                         "options": {
-                            "num_ctx": 2048,
+                            "num_ctx": num_ctx,
                             "num_gpu": gpu_layers,
-                            "num_predict": 512
+                            "num_predict": num_predict
                         }
                     });
-                    match c.post("http://127.0.0.1:11434/api/chat").json(&body).send() {
+                    match c.post(&chat_url).json(&body).send() {
                         Ok(res) => match res.json::<serde_json::Value>() {
                             Ok(val) => {
                                 let reply = val["message"]["content"]

@@ -54,7 +54,7 @@ fn main() -> io::Result<()> {
                     _ => {}
                 },
                 Event::Key(key) => {
-                    // Handle inline session rename mode first
+                    // Handle inline session rename mode
                     if app.renaming_session {
                         match key.code {
                             KeyCode::Enter => app.finish_rename(),
@@ -68,6 +68,20 @@ fn main() -> io::Result<()> {
                         continue;
                     }
 
+                    // Handle inline models_dir path input mode
+                    if app.editing_models_dir {
+                        match key.code {
+                            KeyCode::Enter => app.finish_edit_models_dir(),
+                            KeyCode::Esc => app.cancel_edit_models_dir(),
+                            KeyCode::Backspace => {
+                                app.models_dir_buffer.pop();
+                            }
+                            KeyCode::Char(c) => app.models_dir_buffer.push(c),
+                            _ => {}
+                        }
+                        continue;
+                    }
+
                     if key.modifiers.contains(KeyModifiers::CONTROL) {
                         match key.code {
                             KeyCode::Char('q') => {
@@ -76,6 +90,10 @@ fn main() -> io::Result<()> {
                             }
                             KeyCode::Char('u') => {
                                 app.reload_config();
+                                continue;
+                            }
+                            KeyCode::Char('p') => {
+                                app.start_edit_models_dir();
                                 continue;
                             }
                             KeyCode::Char('l') => {

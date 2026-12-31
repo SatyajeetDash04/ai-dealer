@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+pub fn default_models_dir() -> String {
+    data_root().join("models").to_string_lossy().to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiConfig {
     /// Column width percentages (should sum to ~100)
@@ -30,6 +34,8 @@ pub struct UiConfig {
 
     /// Inference & backend defaults
     pub ollama_url: String,
+    #[serde(default = "default_models_dir")]
+    pub models_dir: String,
     pub default_gpu_layers: i32,
     pub default_ram_limit_gb: u32,
     pub default_num_ctx: u32,
@@ -54,6 +60,7 @@ impl Default for UiConfig {
             status_bar_bg: "cyan".into(),
             status_bar_fg: "black".into(),
             ollama_url: "http://127.0.0.1:11434".into(),
+            models_dir: default_models_dir(),
             default_gpu_layers: 18,
             default_ram_limit_gb: 8,
             default_num_ctx: 2048,
@@ -84,6 +91,23 @@ impl UiConfig {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(path, json);
         }
+    }
+
+    /// Expands `~` and resolves Windows/Linux paths cleanly.
+    pub fn resolved_models_dir(&self) -> PathBuf {
+        let raw = self.models_dir.trim();
+        if raw.is_empty() {
+            return data_root().join("models");
+        }
+        if raw == "~" {
+            return dirs::home_dir().unwrap_or_else(|| data_root().join("models"));
+        }
+        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        }
+        PathBuf::from(raw)
     }
 
     pub fn parse_color(name: &str, fallback: Color) -> Color {

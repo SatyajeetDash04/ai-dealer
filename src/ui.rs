@@ -1,6 +1,5 @@
 use crate::app::{App, CenterTab, FocusPane};
 use crate::config::UiConfig;
-use crate::sessions::data_root;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -166,7 +165,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     if app.models.is_empty() {
         items.push(ListItem::new("No models found.").style(Style::default().fg(Color::DarkGray)));
         items.push(
-            ListItem::new(format!("{}", data_root().join("models").display()))
+            ListItem::new(format!("{}", app.config.resolved_models_dir().display()))
                 .style(Style::default().fg(Color::DarkGray)),
         );
     } else {
@@ -186,7 +185,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
 
     let list = List::new(items).block(
         Block::default()
-            .title(" Models (Click to switch) ")
+            .title(" Models (Ctrl+P: Dir) ")
             .borders(Borders::ALL)
             .border_style(pane_border_style(app.focus == FocusPane::Models, cfg)),
     );
@@ -510,6 +509,12 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
             " Rename Session (Enter: Save | Esc: Cancel) ",
             Style::default().fg(Color::Yellow),
         )
+    } else if app.editing_models_dir {
+        (
+            app.models_dir_buffer.as_str(),
+            " Models Dir Path - Linux/Windows (Enter: Save | Esc: Cancel) ",
+            Style::default().fg(Color::Yellow),
+        )
     } else if is_thinking {
         (
             app.chat_input.as_str(),
@@ -519,7 +524,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     } else {
         (
             app.chat_input.as_str(),
-            " Prompt (Enter: Send | /new | /rename | /close | /clear | /model) ",
+            " Prompt (Enter: Send | /models-dir | /model | /new | /rename | /close) ",
             pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     };
@@ -645,7 +650,7 @@ fn draw_status_bar(f: &mut Frame, cfg: &UiConfig, area: Rect) {
     let fg = UiConfig::parse_color(&cfg.status_bar_fg, Color::Black);
     let bg = UiConfig::parse_color(&cfg.status_bar_bg, Color::Cyan);
     let bar = Paragraph::new(
-        " Tab: Pane | Ctrl+N: New | Ctrl+D: Close | Ctrl+R: Rename | Ctrl+U: Reload UI | Ctrl+Q: Quit ",
+        " Tab: Pane | Ctrl+N: New | Ctrl+D: Close | Ctrl+R: Rename | Ctrl+P: Models Dir | Ctrl+U: Reload | Ctrl+Q: Quit ",
     )
     .style(Style::default().fg(fg).bg(bg));
     f.render_widget(bar, area);

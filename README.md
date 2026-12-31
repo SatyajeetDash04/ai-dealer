@@ -1,14 +1,17 @@
 # ai-dealer
 
-A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for running and managing local LLMs via Ollama—designed for isolated workspaces, per-session models, JSON-driven UI customization, and hybrid Nvidia VRAM + system RAM offloading on Linux and Windows.
+A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for running and managing local LLMs via Ollama and standalone `.gguf` model folders—designed for isolated workspaces, per-session models, JSON-driven UI customization, and hybrid Nvidia VRAM + system RAM offloading on Linux and Windows.
 
 ## Features
 
 - **Isolated Per-Session Chats:** Run multiple independent sessions side by side without state bleeding across chats.
   - **Independent History & Model:** Each session tracks its own conversation log and assigned model (persisted as JSON under `sessions/`).
   - **Background Status:** Processing indicators (`⠋ Thinking...`) and `last_status` stay scoped strictly to the session running the prompt.
-  - **Session Management:** Create (`Ctrl+N` / `/new`), rename inline (`Ctrl+R` or `F2` / `/rename`), clear (`Ctrl+L` / `/clear`), or close & delete (`Ctrl+D` / `/close`) sessions directly in the TUI.
-- **JSON-Driven UI Configuration:** Automatically generates and reads `ui_config.json` to customize layout proportions, theme colors, Ollama endpoint, and default inference parameters.
+  - **Session Management:** Create (`Ctrl+N` / `/new`), rename inline (`Ctrl+R` or `F2` / `/rename`), clear (`Ctrl+L` / `/clear`), or close and delete (`Ctrl+D` / `/close`) sessions directly inside the TUI.
+- **Configurable Model Directory (`models_dir`):** Point `ai-dealer` at any Linux or Windows folder containing standalone `*.gguf` files.
+  - **Inline Path Input (`Ctrl+P`):** Press `Ctrl+P` or run `/models-dir <path>` to enter a path (supports `~` expansion on both Linux and Windows).
+  - **Persistent & Immediate Rescan:** Saves the path to `ui_config.json` and immediately rescans the folder alongside Ollama's API models.
+- **JSON-Driven UI Configuration:** Automatically generates and reads `ui_config.json` to customize layout proportions, theme colors, Ollama endpoint, model directory, and default inference parameters.
   - **Live Reload (`Ctrl+U`):** Edit column widths, pane heights, border/accent hex colors, or GPU/RAM defaults and reload without restarting.
 - **Non-Blocking Background Inference:** Prompts execute on background threads via `std::sync::mpsc`, keeping the UI responsive while models generate.
   - **Concurrent Workspace Access:** Switch tabs, browse files, run shell commands, or chat in another session without waiting for inference to finish.
@@ -20,7 +23,7 @@ A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for r
   - **Sliding Window:** Only the last `10` user/assistant messages are sent per turn.
 - **Cross-Platform Support (Linux & Windows):**
   - Uses `dirs::data_local_dir()` for OS-native storage (`~/.local/share/ai-dealer/` on Linux, `%LOCALAPPDATA%\ai-dealer\` on Windows).
-  - Built-in mini terminal automatically uses `sh -c` on Linux and `cmd /C` on Windows.
+  - Built-in mini terminal automatically uses `sh -c` on Linux and `cmd /C` on Windows (both `clear` and `cls` clear output).
 - **Multi-Pane Cockpit Layout:**
   - **Left Column:** Active & archived (gray) **Sessions**, interactive **File Directory** browser, and tabbed **Mini Terminal** (`[+]` new, `[⇄]` switch).
   - **Center Column:** Tabbed `1: LLM Terminal` and `2: Editor` with visible cursors and arrow-key navigation.
@@ -76,6 +79,7 @@ ai-dealer
 | Command | Action | Scope |
 | --- | --- | --- |
 | `/model <name>` | Switch the active Ollama model | Current session only |
+| `/models-dir <path>` | Set & save the custom `*.gguf` models folder (Linux or Windows path) | Global (`ui_config.json`) |
 | `/new [title]` | Create and switch to a new isolated session | Workspace |
 | `/rename <title>` | Rename the current session | Current session |
 | `/close` | Close and delete the current session | Current session |
@@ -90,6 +94,7 @@ ai-dealer
 | `Ctrl+N` | Create a new session | Global |
 | `Ctrl+D` | Close and delete the current session | Global |
 | `Ctrl+R` or `F2` | Rename the current session inline (`Enter` to save, `Esc` to cancel) | Global |
+| `Ctrl+P` | Edit `models_dir` path inline (`Enter` to save to JSON & rescan, `Esc` to cancel) | Global |
 | `Ctrl+U` | Reload `ui_config.json` and refresh Ollama models/status | Global |
 | `Ctrl+H` | Toggle historical (archived gray) sessions | `Sessions` pane |
 | `Ctrl+L` | Clear the current session's chat terminal | Current session |
@@ -109,36 +114,17 @@ ai-dealer
 | **Windows** | `%LOCALAPPDATA%\ai-dealer\` |
 
 Inside the data root:
-- `ui_config.json` — Layout percentages, theme colors (named colors or `#RRGGBB`), Ollama URL, and default inference limits.
+- `ui_config.json` — Layout percentages, theme colors (named colors or `#RRGGBB`), Ollama URL, `models_dir`, and default inference limits.
 - `sessions/` — JSON files storing each session's history, title, and assigned model.
-- `models/` — Optional directory for standalone `.gguf` files.
+- `models/` — Default directory for standalone `*.gguf` files.
 - `workspace/` — Default isolated working directory.
 
 ### Key `ui_config.json` Parameters
 
 | Parameter | Default | Purpose |
 | --- | --- | --- |
+| `models_dir` | `<data_root>/models` | Custom Linux or Windows path scanned for `*.gguf` files |
 | `left_col_pct` / `center_col_pct` / `right_col_pct` | `24` / `48` / `28` | Horizontal column width percentages |
 | `sessions_pct` / `dir_pct` / `terminal_min_height` | `28` / `32` / `8` | Left column vertical layout |
 | `system_height` / `models_pct` / `status_min_height` | `9` / `45` / `7` | Right column vertical layout |
-| `focus_color` / `border_color` / `accent_color` | `"cyan"` / `"darkgray"` / `"green"` | Pane borders and highlight colors |
-| `status_bar_bg` / `status_bar_fg` | `"cyan"` / `"black"` | Bottom shortcut bar colors |
-| `ollama_url` | `"http://127.0.0.1:11434"` | Local or remote Ollama server URL |
-| `default_gpu_layers` | `18` | Layers offloaded to GPU (`num_gpu`) |
-| `default_ram_limit_gb` | `8` | Displayed RAM offload cap |
-| `default_num_ctx` | `2048` | Context window token limit |
-| `default_num_predict` | `512` | Max tokens generated per reply |
-
-## Notes on the Mini Terminal
-
-The built-in mini terminal runs non-interactive shell commands (`stdin` is closed and control characters are stripped so output does not corrupt the TUI). Run password-prompting commands like `sudo systemctl restart ollama` in an external terminal window. On Windows, both `clear` and `cls` clear the mini terminal.
-
-## Troubleshooting
-
-- **`Ollama unreachable` / `OFFLINE` on long prompts:** Check `journalctl -u ollama -n 50 --no-pager` (Linux). If you see a timeout instead of a crash, lower `default_num_predict` in `ui_config.json` and press `Ctrl+U`.
-- **Inspect VRAM vs. RAM split:** Run `ollama ps` inside the mini terminal to see what percentage of the loaded model is running on GPU vs. CPU/RAM.
-- **Check running Ollama processes:** Run `pgrep -af ollama` (Linux) or check Task Manager (Windows) to ensure no duplicate servers are competing for port `11434`.
-
-## License
-
-Original Rust source code in this repository is intended to be shared under the MIT License (add a `LICENSE` file if not yet included).
+|
