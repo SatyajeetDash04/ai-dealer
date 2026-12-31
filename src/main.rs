@@ -9,8 +9,8 @@ mod ui;
 use app::{App, CenterTab, FocusPane};
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseButton,
-        MouseEventKind,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        MouseButton, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -54,6 +54,11 @@ fn main() -> io::Result<()> {
                     _ => {}
                 },
                 Event::Key(key) => {
+                    // Prevent double keystrokes on Windows (ignore Release/Repeat events)
+                    if key.kind != KeyEventKind::Press {
+                        continue;
+                    }
+
                     // Handle inline session rename mode
                     if app.renaming_session {
                         match key.code {
