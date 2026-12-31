@@ -1,0 +1,646 @@
+use crate::editor::SimpleEditor;
+use crate::models::{scan_models, LocalModel};
+use crate::sessions::{
+    data_root, default_model, load_sessions, save_session, ChatMessage, Session,
+};
+use crate::sysmon::SysStats;
+use ratatui::layout::Rect;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FocusPane {
+    Sessions,
+    Dir,
+    Center,
+    System,
+    Models,
+    Terminal,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CenterTab {
+    LlmTerminal,
+    Editor,
+}
+
+pub struct LlmResponse {
+    pub session_id: String,
+    pub reply: String,
+    pub online: bool,
+    pub status: String,
+}
+
+pub struct MiniTerminal {
+    pub title: String,
+    pub cwd: PathBuf,
+    pub output: Vec<String>,
+    pub input: String,
+    pub scroll: u16,
+}
+
+impl MiniTerminal {
+    pub fn new(index: usize, cwd: PathBuf) -> Self {
+        Self {
+            title: format!("Term {index}"),
+            cwd,
+            output: vec!["Shell ready. Type a command and press Enter.".into()],
+            input: String::new(),
+            scroll: 0,
+        }
+    }
+
+    pub fn run_input(&mut self) {
+        let cmd = self.input.trim().to_string();
+        self.input.clear();
+        if cmd.is_empty() {
+            return;
+        }
+        if cmd == "clear" {
+            self.output.clear();
+            self.scroll = 0;
+            return;
+        }
+
+        self.output.push(format!("$ {cmd}"));
+
+        if let Some(rest) = cmd.strip_prefix("cd ") {
+            let target = rest.trim();
+            let new_path = if target == "~" {
+                dirs::home_dir().unwrap_or_else(|| self.cwd.clone())
+            } else {
+                self.cwd.join(target)
+            };
+            if new_path.is_dir() {
+                self.cwd = new_path.canonicalize().unwrap_or(new_path);
+                self.output.push(self.cwd.display().to_string());
+            } else {
+                self.output.push(format!("cd: no such directory: {target}"));
+            }
+            return;
+        }
+
+        match Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .current_dir(&self.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                for line in stdout.lines() {
+                    let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+                    self.output.push(clean);
+                }
+                for line in stderr.lines() {
+                    let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+                    self.output.push(format!("! {clean}"));
+                }
+            }
+            Err(e) => self.output.push(format!("error: {e}")),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct UiRects {
+    pub sessions: Rect,
+    pub dir: Rect,
+    pub center_tabs: Rect,
+    pub center_tab_1: Rect,
+    pub center_tab_2: Rect,
+    pub center_body: Rect,
+    pub chat_input: Rect,
+    pub system: Rect,
+    pub models: Rect,
+    pub status: Rect,
+    pub terminal: Rect,
+    pub term_new_btn: Rect,
+    pub term_next_btn: Rect,
+}
+
+pub struct App {
+    pub focus: FocusPane,
+    pub center_tab: CenterTab,
+    pub sessions: Vec<Session>,
+    pub selected_session: usize,
+    pub show_history: bool,
+    pub renaming_session: bool,
+    pub rename_buffer: String,
+    pub chat_scroll: u16,
+    pub auto_scroll: bool,
+    pub chat_input: String,
+    pub models: Vec<LocalModel>,
+    pub ollama_online: bool,
+    pub spinner_tick: usize,
+    pub llm_rxs: HashMap<String, Receiver<LlmResponse>>,
+    pub current_dir: PathBuf,
+    pub dir_entries: Vec<(String, bool)>,
+    pub selected_dir_idx: usize,
+    pub ram_limit_gb: u32,
+    pub gpu_layers: i32,
+    pub stats: SysStats,
+    pub editor: SimpleEditor,
+    pub terminals: Vec<MiniTerminal>,
+    pub active_terminal: usize,
+    pub rects: UiRects,
+    pub should_quit: bool,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let start_dir = data_root();
+        let first_term = MiniTerminal::new(1, start_dir.clone());
+        let mut app = Self {
+            focus: FocusPane::Center,
+            center_tab: CenterTab::LlmTerminal,
+            sessions: load_sessions(),
+            selected_session: 0,
+            show_history: true,
+            renaming_session: false,
+            rename_buffer: String::new(),
+            chat_scroll: 0,
+            auto_scroll: true,
+            chat_input: String::new(),
+            models: scan_models(),
+            ollama_online: false,
+            spinner_tick: 0,
+            llm_rxs: HashMap::new(),
+            current_dir: start_dir,
+            dir_entries: Vec::new(),
+            selected_dir_idx: 0,
+            ram_limit_gb: 8,
+            gpu_layers: 18,
+            stats: SysStats::default(),
+            editor: SimpleEditor::default(),
+            terminals: vec![first_term],
+            active_terminal: 0,
+            rects: UiRects::default(),
+            should_quit: false,
+        };
+        app.refresh_dir();
+        app.check_ollama_status();
+        app
+    }
+
+    pub fn current_session(&self) -> Option<&Session> {
+        self.sessions.get(self.selected_session)
+    }
+
+    pub fn active_model(&self) -> &str {
+        self.current_session()
+            .map(|s| s.model.as_str())
+            .unwrap_or("qwen2.5-coder:3b")
+    }
+
+    pub fn current_is_thinking(&self) -> bool {
+        self.current_session()
+            .map(|s| s.is_thinking)
+            .unwrap_or(false)
+    }
+
+    pub fn current_status(&self) -> &str {
+        self.current_session()
+            .map(|s| s.last_status.as_str())
+            .unwrap_or("Ready")
+    }
+
+    pub fn start_rename(&mut self) {
+        if let Some(session) = self.current_session() {
+            self.rename_buffer = session.title.clone();
+            self.renaming_session = true;
+            self.focus = FocusPane::Center;
+            self.center_tab = CenterTab::LlmTerminal;
+        }
+    }
+
+    pub fn finish_rename(&mut self) {
+        let new_title = self.rename_buffer.trim().to_string();
+        self.renaming_session = false;
+        self.rename_buffer.clear();
+        if !new_title.is_empty() {
+            if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                session.title = new_title.clone();
+                session.last_status = format!("Renamed to '{new_title}'");
+                save_session(session);
+            }
+        }
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.renaming_session = false;
+        self.rename_buffer.clear();
+    }
+
+    pub fn set_session_model(&mut self, model_name: &str) {
+        let name = model_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.model = name.clone();
+            session.last_status = format!("Model set to {name}");
+            session.messages.push(ChatMessage {
+                role: "system".into(),
+                content: format!("Switched this session's model to '{name}'"),
+            });
+            save_session(session);
+            self.auto_scroll = true;
+        }
+    }
+
+    pub fn check_ollama_status(&mut self) {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_millis(600))
+            .build();
+        self.ollama_online = match client {
+            Ok(c) => c
+                .get("http://127.0.0.1:11434/api/tags")
+                .send()
+                .map(|r| r.status().is_success())
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+    }
+
+    pub fn poll_llm(&mut self) {
+        if !self.llm_rxs.is_empty() {
+            self.spinner_tick = self.spinner_tick.wrapping_add(1);
+        }
+
+        let mut finished: Vec<LlmResponse> = Vec::new();
+        self.llm_rxs.retain(|_sid, rx| match rx.try_recv() {
+            Ok(resp) => {
+                finished.push(resp);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+
+        for resp in finished {
+            self.ollama_online = resp.online;
+            let is_current = self
+                .current_session()
+                .map(|s| s.id == resp.session_id)
+                .unwrap_or(false);
+
+            if let Some(session) = self.sessions.iter_mut().find(|s| s.id == resp.session_id) {
+                session.is_thinking = false;
+                session.last_status = resp.status;
+                session.messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: resp.reply,
+                });
+                save_session(session);
+            }
+            if is_current {
+                self.auto_scroll = true;
+            }
+        }
+    }
+
+    pub fn spinner_char(&self) -> char {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        FRAMES[self.spinner_tick % FRAMES.len()]
+    }
+
+    pub fn new_terminal(&mut self) {
+        let idx = self.terminals.len() + 1;
+        self.terminals
+            .push(MiniTerminal::new(idx, self.current_dir.clone()));
+        self.active_terminal = self.terminals.len() - 1;
+        self.focus = FocusPane::Terminal;
+    }
+
+    pub fn next_terminal(&mut self) {
+        if !self.terminals.is_empty() {
+            self.active_terminal = (self.active_terminal + 1) % self.terminals.len();
+            self.focus = FocusPane::Terminal;
+        }
+    }
+
+    pub fn refresh_dir(&mut self) {
+        let mut entries = Vec::new();
+        if self.current_dir.parent().is_some() {
+            entries.push(("..".to_string(), true));
+        }
+        if let Ok(read) = fs::read_dir(&self.current_dir) {
+            let mut items: Vec<(String, bool)> = read
+                .flatten()
+                .map(|e| {
+                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    let name = e.file_name().to_string_lossy().to_string();
+                    (name, is_dir)
+                })
+                .collect();
+            items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            entries.extend(items);
+        }
+        self.dir_entries = entries;
+        self.selected_dir_idx = 0;
+    }
+
+    pub fn activate_dir_entry(&mut self, idx: usize) {
+        if let Some((name, is_dir)) = self.dir_entries.get(idx).cloned() {
+            if is_dir {
+                if name == ".." {
+                    if let Some(parent) = self.current_dir.parent() {
+                        self.current_dir = parent.to_path_buf();
+                        self.refresh_dir();
+                    }
+                } else {
+                    self.current_dir.push(name);
+                    self.refresh_dir();
+                }
+            } else {
+                let path = self.current_dir.join(&name);
+                if let Ok(content) = fs::read_to_string(&path) {
+                    self.editor.filename = name;
+                    self.editor.lines = content.lines().map(|s| s.to_string()).collect();
+                    if self.editor.lines.is_empty() {
+                        self.editor.lines.push(String::new());
+                    }
+                    self.editor.cursor_y = 0;
+                    self.editor.cursor_x = 0;
+                    self.center_tab = CenterTab::Editor;
+                    self.focus = FocusPane::Center;
+                }
+            }
+        }
+    }
+
+    pub fn visible_session_indices(&self) -> Vec<usize> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| self.show_history || s.active)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn toggle_history(&mut self) {
+        self.show_history = !self.show_history;
+        let visible = self.visible_session_indices();
+        if !visible.contains(&self.selected_session) {
+            if let Some(&first) = visible.first() {
+                self.selected_session = first;
+                self.auto_scroll = true;
+            }
+        }
+    }
+
+    pub fn new_session(&mut self, custom_title: Option<&str>) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let count = self.sessions.iter().filter(|s| s.active).count() + 1;
+        let title = match custom_title {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => format!("Session {count}"),
+        };
+        let session = Session {
+            id: format!("active-{ts}"),
+            title,
+            active: true,
+            model: default_model(),
+            messages: vec![ChatMessage {
+                role: "system".into(),
+                content: "New isolated session started.".into(),
+            }],
+            is_thinking: false,
+            last_status: "Ready".into(),
+        };
+        save_session(&session);
+        self.sessions.insert(0, session);
+        self.selected_session = 0;
+        self.chat_scroll = 0;
+        self.auto_scroll = true;
+        self.center_tab = CenterTab::LlmTerminal;
+        self.focus = FocusPane::Center;
+    }
+
+    pub fn clear_chat(&mut self) {
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.messages = vec![ChatMessage {
+                role: "system".into(),
+                content: "Terminal cleared.".into(),
+            }];
+            save_session(session);
+        }
+        self.chat_scroll = 0;
+        self.auto_scroll = true;
+    }
+
+    pub fn scroll_up(&mut self, lines: u16) {
+        self.auto_scroll = false;
+        self.chat_scroll = self.chat_scroll.saturating_sub(lines);
+    }
+
+    pub fn scroll_down(&mut self, lines: u16) {
+        self.auto_scroll = false;
+        self.chat_scroll = self.chat_scroll.saturating_add(lines);
+    }
+
+    pub fn handle_click(&mut self, col: u16, row: u16) {
+        let in_rect =
+            |r: Rect| col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
+
+        if in_rect(self.rects.term_new_btn) {
+            self.new_terminal();
+        } else if in_rect(self.rects.term_next_btn) {
+            self.next_terminal();
+        } else if in_rect(self.rects.center_tab_1) {
+            self.center_tab = CenterTab::LlmTerminal;
+            self.focus = FocusPane::Center;
+        } else if in_rect(self.rects.center_tab_2) {
+            self.center_tab = CenterTab::Editor;
+            self.focus = FocusPane::Center;
+        } else if in_rect(self.rects.sessions) {
+            self.focus = FocusPane::Sessions;
+            if row > self.rects.sessions.y {
+                let clicked_row = (row - self.rects.sessions.y - 1) as usize;
+                let vis = self.visible_session_indices();
+                if let Some(&idx) = vis.get(clicked_row) {
+                    self.selected_session = idx;
+                    self.auto_scroll = true;
+                }
+            }
+        } else if in_rect(self.rects.dir) {
+            self.focus = FocusPane::Dir;
+            if row > self.rects.dir.y {
+                let clicked_row = (row - self.rects.dir.y - 1) as usize;
+                if clicked_row < self.dir_entries.len() {
+                    self.selected_dir_idx = clicked_row;
+                    self.activate_dir_entry(clicked_row);
+                }
+            }
+        } else if in_rect(self.rects.models) {
+            self.focus = FocusPane::Models;
+            // Row 0 inside border is "• ACTIVE: ...", models start at row 1
+            if row > self.rects.models.y + 1 {
+                let idx = (row - self.rects.models.y - 2) as usize;
+                if let Some(m) = self.models.get(idx).map(|m| m.name.clone()) {
+                    self.set_session_model(&m);
+                }
+            }
+        } else if in_rect(self.rects.system) {
+            self.focus = FocusPane::System;
+        } else if in_rect(self.rects.terminal) {
+            self.focus = FocusPane::Terminal;
+        } else if in_rect(self.rects.center_body) || in_rect(self.rects.chat_input) {
+            self.focus = FocusPane::Center;
+        }
+    }
+
+    pub fn submit_chat(&mut self) {
+        let prompt = self.chat_input.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.chat_input.clear();
+        self.auto_scroll = true;
+
+        if prompt == "/clear" {
+            self.clear_chat();
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/new") {
+            let title = rest.trim();
+            self.new_session(if title.is_empty() { None } else { Some(title) });
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/rename ") {
+            let new_title = rest.trim().to_string();
+            if !new_title.is_empty() {
+                if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                    session.title = new_title.clone();
+                    session.last_status = format!("Renamed to '{new_title}'");
+                    save_session(session);
+                }
+            }
+            return;
+        }
+        if let Some(name) = prompt.strip_prefix("/model ") {
+            self.set_session_model(name);
+            return;
+        }
+
+        let (session_id, model, messages) =
+            if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                if session.is_thinking {
+                    session.last_status = "Already processing in this session...".into();
+                    return;
+                }
+
+                session.messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: prompt,
+                });
+                session.is_thinking = true;
+                session.last_status = "Processing prompt...".into();
+                save_session(session);
+
+                // Sliding window: keep only the last 10 user/assistant messages
+                let all_msgs: Vec<serde_json::Value> = session
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == "user" || m.role == "assistant")
+                    .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
+                    .collect();
+                let skip = all_msgs.len().saturating_sub(10);
+                (
+                    session.id.clone(),
+                    session.model.clone(),
+                    all_msgs[skip..].to_vec(),
+                )
+            } else {
+                return;
+            };
+
+        let (tx, rx) = mpsc::channel();
+        self.llm_rxs.insert(session_id.clone(), rx);
+
+        let gpu_layers = self.gpu_layers;
+
+        thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
+                .build();
+
+            let resp = match client {
+                Ok(c) => {
+                    let body = serde_json::json!({
+                        "model": model,
+                        "messages": messages,
+                        "stream": false,
+                        "options": {
+                            "num_ctx": 2048,
+                            "num_gpu": gpu_layers,
+                            "num_predict": 512
+                        }
+                    });
+                    match c.post("http://127.0.0.1:11434/api/chat").json(&body).send() {
+                        Ok(res) => match res.json::<serde_json::Value>() {
+                            Ok(val) => {
+                                let reply = val["message"]["content"]
+                                    .as_str()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("[Unexpected response]: {val}"));
+                                LlmResponse {
+                                    session_id,
+                                    reply,
+                                    online: true,
+                                    status: "OK (replied)".into(),
+                                }
+                            }
+                            Err(e) => LlmResponse {
+                                session_id,
+                                reply: format!("[JSON error]: {e}"),
+                                online: true,
+                                status: "JSON parse error".into(),
+                            },
+                        },
+                        Err(e) => {
+                            let is_timeout = e.is_timeout();
+                            LlmResponse {
+                                session_id,
+                                reply: if is_timeout {
+                                    "[Timed out waiting for response — try a shorter prompt or smaller model]".into()
+                                } else {
+                                    format!(
+                                        "[Ollama unreachable — is `ollama serve` running?]: {e}"
+                                    )
+                                },
+                                online: is_timeout,
+                                status: if is_timeout {
+                                    "Timed out".into()
+                                } else {
+                                    "Ollama unreachable".into()
+                                },
+                            }
+                        }
+                    }
+                }
+                Err(e) => LlmResponse {
+                    session_id,
+                    reply: format!("[HTTP client error]: {e}"),
+                    online: false,
+                    status: "Client error".into(),
+                },
+            };
+
+            let _ = tx.send(resp);
+        });
+    }
+}
