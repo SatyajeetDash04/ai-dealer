@@ -85,6 +85,10 @@ fn main() -> io::Result<()> {
                                 app.new_session(None);
                                 continue;
                             }
+                            KeyCode::Char('d') => {
+                                app.close_session();
+                                continue;
+                            }
                             KeyCode::Char('r') => {
                                 app.start_rename();
                                 continue;

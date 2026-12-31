@@ -3,6 +3,19 @@
 version = 4
 
 [[package]]
+name = "ai-dealer"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "dirs",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -919,19 +932,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pi-super-llm"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "dirs",
- "ratatui",
- "reqwest",
- "serde",
- "serde_json",
- "sysinfo",
-]
 
 [[package]]
 name = "pin-project-lite"

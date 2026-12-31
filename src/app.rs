@@ -241,6 +241,29 @@ impl App {
         self.rename_buffer.clear();
     }
 
+    pub fn close_session(&mut self) {
+        if self.sessions.len() <= 1 {
+            if let Some(session) = self.sessions.get_mut(0) {
+                session.last_status = "Cannot close the last session".into();
+            }
+            return;
+        }
+
+        let removed = self.sessions.remove(self.selected_session);
+        self.llm_rxs.remove(&removed.id);
+
+        let path = data_root()
+            .join("sessions")
+            .join(format!("{}.json", removed.id));
+        let _ = fs::remove_file(path);
+
+        if self.selected_session >= self.sessions.len() {
+            self.selected_session = self.sessions.len() - 1;
+        }
+        self.chat_scroll = 0;
+        self.auto_scroll = true;
+    }
+
     pub fn set_session_model(&mut self, model_name: &str) {
         let name = model_name.trim().to_string();
         if name.is_empty() {
@@ -513,6 +536,10 @@ impl App {
 
         if prompt == "/clear" {
             self.clear_chat();
+            return;
+        }
+        if prompt == "/close" {
+            self.close_session();
             return;
         }
         if let Some(rest) = prompt.strip_prefix("/new") {
