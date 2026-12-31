@@ -5,8 +5,9 @@ use crate::sessions::{
     data_root, default_model, load_sessions, save_session, ChatMessage, Session,
 };
 use crate::sysmon::SysStats;
+use crate::tricks::{load_tricks, user_defined_dir, Trick};
 use ratatui::layout::Rect;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -138,6 +139,7 @@ pub struct UiRects {
     pub terminal: Rect,
     pub term_new_btn: Rect,
     pub term_next_btn: Rect,
+    pub term_close_btn: Rect,
 }
 
 pub struct App {
@@ -156,7 +158,11 @@ pub struct App {
     pub chat_input: String,
     pub chat_cursor: usize,
     pub chat_input_scroll: usize,
+    pub collapsed_messages: HashSet<(String, usize)>,
+    /// (screen_row_y, message_index) for each rendered message header in chat
+    pub chat_header_rows: Vec<(u16, usize)>,
     pub models: Vec<LocalModel>,
+    pub tricks: Vec<Trick>,
     pub ollama_online: bool,
     pub spinner_tick: usize,
     pub llm_rxs: HashMap<String, Receiver<LlmResponse>>,
@@ -179,6 +185,7 @@ impl App {
         let start_dir = data_root();
         let first_term = MiniTerminal::new(1, start_dir.clone());
         let models = scan_models(&config.ollama_url, &config.resolved_models_dir());
+        let tricks = load_tricks();
         let gpu_layers = config.default_gpu_layers;
         let ram_limit_gb = config.default_ram_limit_gb;
 
@@ -198,7 +205,10 @@ impl App {
             chat_input: String::new(),
             chat_cursor: 0,
             chat_input_scroll: 0,
+            collapsed_messages: HashSet::new(),
+            chat_header_rows: Vec::new(),
             models,
+            tricks,
             ollama_online: false,
             spinner_tick: 0,
             llm_rxs: HashMap::new(),
@@ -217,6 +227,41 @@ impl App {
         app.refresh_dir();
         app.check_ollama_status();
         app
+    }
+
+    pub fn is_message_collapsed(&self, msg_idx: usize) -> bool {
+        self.current_session()
+            .map(|s| self.collapsed_messages.contains(&(s.id.clone(), msg_idx)))
+            .unwrap_or(false)
+    }
+
+    pub fn toggle_message_collapse(&mut self, msg_idx: usize) {
+        let Some(sid) = self.current_session().map(|s| s.id.clone()) else {
+            return;
+        };
+        let key = (sid, msg_idx);
+        if !self.collapsed_messages.remove(&key) {
+            self.collapsed_messages.insert(key);
+        }
+        self.auto_scroll = false;
+    }
+
+    pub fn toggle_all_messages_collapse(&mut self) {
+        let Some(session) = self.current_session() else {
+            return;
+        };
+        let sid = session.id.clone();
+        let count = session.messages.len();
+        let all_collapsed = (0..count).all(|i| self.collapsed_messages.contains(&(sid.clone(), i)));
+
+        if all_collapsed {
+            self.collapsed_messages.retain(|(s, _)| s != &sid);
+        } else {
+            for i in 0..count {
+                self.collapsed_messages.insert((sid.clone(), i));
+            }
+        }
+        self.auto_scroll = false;
     }
 
     pub fn chat_input_insert(&mut self, c: char) {
@@ -269,9 +314,10 @@ impl App {
         self.gpu_layers = self.config.default_gpu_layers;
         self.ram_limit_gb = self.config.default_ram_limit_gb;
         self.models = scan_models(&self.config.ollama_url, &self.config.resolved_models_dir());
+        self.tricks = load_tricks();
         self.check_ollama_status();
         if let Some(session) = self.sessions.get_mut(self.selected_session) {
-            session.last_status = "Reloaded ui_config.json".into();
+            session.last_status = "Reloaded ui_config.json & tricks".into();
         }
     }
 
@@ -397,6 +443,7 @@ impl App {
 
         let removed = self.sessions.remove(self.selected_session);
         self.llm_rxs.remove(&removed.id);
+        self.collapsed_messages.retain(|(s, _)| s != &removed.id);
 
         let path = data_root()
             .join("sessions")
@@ -496,6 +543,20 @@ impl App {
         if !self.terminals.is_empty() {
             self.active_terminal = (self.active_terminal + 1) % self.terminals.len();
             self.focus = FocusPane::Terminal;
+        }
+    }
+
+    pub fn close_terminal(&mut self) {
+        if self.terminals.len() <= 1 {
+            if let Some(term) = self.terminals.get_mut(0) {
+                term.output.push("Cannot close the last terminal.".into());
+            }
+            return;
+        }
+
+        self.terminals.remove(self.active_terminal);
+        if self.active_terminal >= self.terminals.len() {
+            self.active_terminal = self.terminals.len() - 1;
         }
     }
 
@@ -602,6 +663,8 @@ impl App {
 
     pub fn clear_chat(&mut self) {
         if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            let sid = session.id.clone();
+            self.collapsed_messages.retain(|(s, _)| s != &sid);
             session.messages = vec![ChatMessage {
                 role: "system".into(),
                 content: "Terminal cleared.".into(),
@@ -630,6 +693,8 @@ impl App {
             self.new_terminal();
         } else if in_rect(self.rects.term_next_btn) {
             self.next_terminal();
+        } else if in_rect(self.rects.term_close_btn) {
+            self.close_terminal();
         } else if in_rect(self.rects.center_tab_1) {
             self.center_tab = CenterTab::LlmTerminal;
             self.focus = FocusPane::Center;
@@ -667,7 +732,14 @@ impl App {
             self.focus = FocusPane::System;
         } else if in_rect(self.rects.terminal) {
             self.focus = FocusPane::Terminal;
-        } else if in_rect(self.rects.center_body) || in_rect(self.rects.chat_input) {
+        } else if in_rect(self.rects.center_body) {
+            self.focus = FocusPane::Center;
+            if self.center_tab == CenterTab::LlmTerminal {
+                if let Some(&(_, msg_idx)) = self.chat_header_rows.iter().find(|(y, _)| *y == row) {
+                    self.toggle_message_collapse(msg_idx);
+                }
+            }
+        } else if in_rect(self.rects.chat_input) {
             self.focus = FocusPane::Center;
         }
     }
@@ -688,6 +760,50 @@ impl App {
         }
         if prompt == "/close" {
             self.close_session();
+            return;
+        }
+        if prompt == "/tricks" {
+            let list = if self.tricks.is_empty() {
+                "No tricks found.".to_string()
+            } else {
+                self.tricks
+                    .iter()
+                    .map(|t| format!("[{}] {} — {}", t.source.label(), t.name, t.description))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                session.messages.push(ChatMessage {
+                    role: "system".into(),
+                    content: format!("Available Tricks:\n{list}"),
+                });
+                save_session(session);
+            }
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/new-trick ") {
+            let name = rest.trim().replace(' ', "-");
+            if !name.is_empty() {
+                let path = user_defined_dir().join(format!("{name}.md"));
+                if !path.exists() {
+                    let template = format!(
+                        "Short description of what '{name}' does.\n\n\
+                         Follow this flow:\n\
+                         1. **Context**: Understand the input.\n\
+                         2. **Steps**: Break down the approach.\n\
+                         3. **Output**: Format the final response clearly.\n"
+                    );
+                    let _ = fs::write(&path, template);
+                }
+                self.tricks = load_tricks();
+                if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                    session.messages.push(ChatMessage {
+                        role: "system".into(),
+                        content: format!("Created custom trick: {}", path.display()),
+                    });
+                    save_session(session);
+                }
+            }
             return;
         }
         if let Some(rest) = prompt.strip_prefix("/models-dir ") {
@@ -715,7 +831,37 @@ impl App {
             return;
         }
 
-        let (session_id, model, messages) =
+        // /trick <trick-name> [optional task]
+        let (trick_prompt, active_trick_body) = if let Some(rest) = prompt.strip_prefix("/trick ") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            let trick_name = parts.next().unwrap_or("").trim();
+            let user_task = parts.next().unwrap_or("").trim();
+            if let Some(trick) = self.tricks.iter().find(|t| t.name == trick_name) {
+                (
+                    if user_task.is_empty() {
+                        format!("Apply the '{}' trick workflow.", trick.name)
+                    } else {
+                        user_task.to_string()
+                    },
+                    Some(trick.body.clone()),
+                )
+            } else {
+                if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                    session.messages.push(ChatMessage {
+                        role: "system".into(),
+                        content: format!(
+                            "Trick '{trick_name}' not found. Run /tricks to list available tricks."
+                        ),
+                    });
+                    save_session(session);
+                }
+                return;
+            }
+        } else {
+            (prompt, None)
+        };
+
+        let (session_id, model, mut messages) =
             if let Some(session) = self.sessions.get_mut(self.selected_session) {
                 if session.is_thinking {
                     session.last_status = "Already processing in this session...".into();
@@ -724,7 +870,7 @@ impl App {
 
                 session.messages.push(ChatMessage {
                     role: "user".into(),
-                    content: prompt,
+                    content: trick_prompt,
                 });
                 session.is_thinking = true;
                 session.last_status = "Processing prompt...".into();
@@ -745,6 +891,13 @@ impl App {
             } else {
                 return;
             };
+
+        if let Some(system_flow) = active_trick_body {
+            messages.insert(
+                0,
+                serde_json::json!({ "role": "system", "content": system_flow }),
+            );
+        }
 
         let (tx, rx) = mpsc::channel();
         self.llm_rxs.insert(session_id.clone(), rx);

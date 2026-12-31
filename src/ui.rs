@@ -287,11 +287,13 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
             Constraint::Min(8),
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Length(3),
         ])
         .split(chunks[0]);
 
     app.rects.term_new_btn = header_cols[1];
     app.rects.term_next_btn = header_cols[2];
+    app.rects.term_close_btn = header_cols[3];
 
     let title_style = if app.focus == FocusPane::Terminal {
         Style::default()
@@ -318,6 +320,10 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     f.render_widget(
         Paragraph::new("[⇄]").style(Style::default().fg(Color::Black).bg(focus_color)),
         header_cols[2],
+    );
+    f.render_widget(
+        Paragraph::new("[x]").style(Style::default().fg(Color::Black).bg(Color::Red)),
+        header_cols[3],
     );
 
     f.render_widget(Clear, chunks[1]);
@@ -436,25 +442,87 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
 
     app.rects.center_body = chunks[0];
     app.rects.chat_input = chunks[1];
+    app.chat_header_rows.clear();
 
     let mut lines: Vec<Line> = Vec::new();
+    let mut header_line_indices: Vec<(usize, usize)> = Vec::new();
+
     let is_thinking = app.current_is_thinking();
     let active_model = app.active_model().to_string();
+    let inner_width = chunks[0].width.saturating_sub(2).max(1) as usize;
+    let inner_height = chunks[0].height.saturating_sub(2) as u16;
 
     if let Some(session) = app.sessions.get(app.selected_session) {
-        for msg in &session.messages {
-            let (label, color) = match msg.role.as_str() {
-                "user" => ("you> ", accent),
-                "assistant" => ("llm> ", focus_color),
-                _ => ("sys> ", Color::Yellow),
+        for (msg_idx, msg) in session.messages.iter().enumerate() {
+            let (label, fg_badge, body_tint) = match msg.role.as_str() {
+                "user" => (" YOU ", Color::Black, accent),
+                "assistant" => (" LLM ", Color::Black, focus_color),
+                _ => (" SYS ", Color::Black, Color::Yellow),
             };
+
+            let collapsed = app.is_message_collapsed(msg_idx);
+            let arrow = if collapsed { "▶" } else { "▼" };
+            let raw_lines: Vec<&str> = msg.content.lines().collect();
+            let line_count = raw_lines.len().max(1);
+
+            // Header row is always exactly 1 terminal row (truncated cleanly to inner_width)
+            let header_idx = lines.len();
+            header_line_indices.push((header_idx, msg_idx));
+
+            let header_style = Style::default()
+                .fg(fg_badge)
+                .bg(body_tint)
+                .add_modifier(Modifier::BOLD);
+
+            let prefix_len = 3 + 1 + label.chars().count(); // "[▼] " + " LLM "
+            let max_meta_w = inner_width.saturating_sub(prefix_len);
+            let meta = if collapsed {
+                let raw_preview = raw_lines.first().copied().unwrap_or("").trim();
+                let suffix = format!("… ({line_count} lines)");
+                let preview_budget = max_meta_w.saturating_sub(suffix.chars().count() + 1);
+                let preview: String = raw_preview.chars().take(preview_budget).collect();
+                if max_meta_w > suffix.chars().count() + 2 {
+                    format!(" {preview}{suffix}")
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+
             lines.push(Line::from(vec![
-                Span::styled(
-                    label,
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(msg.content.clone()),
+                Span::styled(format!("[{arrow}]"), Style::default().fg(body_tint)),
+                Span::raw(" "),
+                Span::styled(label, header_style),
+                Span::styled(meta, Style::default().fg(Color::DarkGray)),
             ]));
+
+            if !collapsed {
+                let rail_text = "│ ";
+                let rail_style = Style::default().fg(body_tint);
+                let content_w = inner_width.saturating_sub(2).max(1);
+
+                for line in raw_lines {
+                    let trimmed = line.trim();
+                    if trimmed == "---" || trimmed == "***" {
+                        let rule = "─".repeat(content_w.min(40));
+                        lines.push(Line::from(vec![
+                            Span::styled(rail_text, rail_style),
+                            Span::styled(rule, Style::default().fg(Color::DarkGray)),
+                        ]));
+                    } else {
+                        let md_spans = parse_markdown_line(line, body_tint);
+                        let wrapped = wrap_spans(md_spans, content_w);
+                        for row_spans in wrapped {
+                            let mut full = vec![Span::styled(rail_text, rail_style)];
+                            full.extend(row_spans);
+                            lines.push(Line::from(full));
+                        }
+                    }
+                }
+            }
+
+            // Spacer between messages (1 exact row)
             lines.push(Line::from(""));
         }
     }
@@ -462,13 +530,14 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     if is_thinking {
         lines.push(Line::from(vec![
             Span::styled(
-                "llm> ",
+                " LLM ",
                 Style::default()
-                    .fg(focus_color)
+                    .fg(Color::Black)
+                    .bg(focus_color)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{} Thinking...", app.spinner_char()),
+                format!(" {} Thinking...", app.spinner_char()),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::ITALIC),
@@ -476,19 +545,8 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         ]));
     }
 
-    let inner_width = chunks[0].width.saturating_sub(2).max(1) as usize;
-    let inner_height = chunks[0].height.saturating_sub(2) as u16;
-    let total_lines: u16 = lines
-        .iter()
-        .map(|l| {
-            let len = l.width();
-            if len == 0 {
-                1
-            } else {
-                ((len + inner_width - 1) / inner_width) as u16
-            }
-        })
-        .sum();
+    // 1 Line == 1 exact screen row, so scroll and hit-testing match reliably
+    let total_lines = lines.len() as u16;
     let max_scroll = total_lines.saturating_sub(inner_height);
 
     if app.auto_scroll {
@@ -497,15 +555,24 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         app.chat_scroll = max_scroll;
     }
 
-    let history = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((app.chat_scroll, 0))
-        .block(
-            Block::default()
-                .title(format!(" LLM Terminal ({active_model}) "))
-                .borders(Borders::ALL)
-                .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
-        );
+    let view_top = chunks[0].y.saturating_add(1);
+    for (line_idx, msg_idx) in header_line_indices {
+        let abs_y = line_idx as u16;
+        if abs_y >= app.chat_scroll && abs_y < app.chat_scroll.saturating_add(inner_height) {
+            let screen_y = view_top.saturating_add(abs_y - app.chat_scroll);
+            app.chat_header_rows.push((screen_y, msg_idx));
+        }
+    }
+
+    // No .wrap() needed — every Line is already pre-wrapped to inner_width
+    let history = Paragraph::new(lines).scroll((app.chat_scroll, 0)).block(
+        Block::default()
+            .title(format!(
+                " LLM Terminal ({active_model}) — Ctrl+E: Fold All "
+            ))
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
+    );
     f.render_widget(history, chunks[0]);
 
     f.render_widget(Clear, chunks[1]);
@@ -534,7 +601,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         (
             app.chat_input.as_str(),
             app.chat_cursor,
-            " Prompt (Enter: Send | /models-dir | /model | /new | /rename | /close) ",
+            " Prompt (Enter: Send | /tricks | /trick | /models-dir | /model | /new) ",
             pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     };
@@ -580,6 +647,81 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         let cursor_y = chunks[1].y.saturating_add(1);
         f.set_cursor_position((cursor_x, cursor_y));
     }
+}
+
+fn parse_markdown_line(line: &str, heading_color: Color) -> Vec<Span<'static>> {
+    let trimmed = line.trim_start();
+
+    // Headings (#, ##, ###)
+    if trimmed.starts_with('#') {
+        return vec![Span::styled(
+            trimmed.trim_start_matches('#').trim().to_string(),
+            Style::default()
+                .fg(heading_color)
+                .add_modifier(Modifier::BOLD),
+        )];
+    }
+
+    // Inline **bold** parsing
+    let mut spans = Vec::new();
+    let mut bold = false;
+    for part in line.split("**") {
+        if !part.is_empty() {
+            let style = if bold {
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            spans.push(Span::styled(part.to_string(), style));
+        }
+        bold = !bold;
+    }
+
+    if spans.is_empty() {
+        spans.push(Span::raw(""));
+    }
+    spans
+}
+
+fn wrap_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Vec<Span<'static>>> {
+    if max_width == 0 {
+        return vec![spans];
+    }
+
+    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current_row: Vec<Span<'static>> = Vec::new();
+    let mut current_w = 0usize;
+
+    let push_chunk = |row: &mut Vec<Span<'static>>, text: String, style: Style| {
+        if !text.is_empty() {
+            row.push(Span::styled(text, style));
+        }
+    };
+
+    for span in spans {
+        let style = span.style;
+        let mut buf = String::new();
+
+        for ch in span.content.chars() {
+            if current_w >= max_width {
+                push_chunk(&mut current_row, buf, style);
+                buf = String::new();
+                rows.push(current_row);
+                current_row = Vec::new();
+                current_w = 0;
+            }
+            buf.push(ch);
+            current_w += 1;
+        }
+        push_chunk(&mut current_row, buf, style);
+    }
+
+    if !current_row.is_empty() || rows.is_empty() {
+        rows.push(current_row);
+    }
+    rows
 }
 
 fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
@@ -684,7 +826,7 @@ fn draw_status_bar(f: &mut Frame, cfg: &UiConfig, area: Rect) {
     let fg = UiConfig::parse_color(&cfg.status_bar_fg, Color::Black);
     let bg = UiConfig::parse_color(&cfg.status_bar_bg, Color::Cyan);
     let bar = Paragraph::new(
-        " Tab: Pane | Ctrl+N: New | Ctrl+D: Close | Ctrl+R: Rename | Ctrl+P: Models Dir | Ctrl+U: Reload | Ctrl+Q: Quit ",
+        " Tab: Pane | Ctrl+E: Fold | Ctrl+N: New | Ctrl+D: Close | Ctrl+W: Term | Ctrl+P: Models Dir | Ctrl+U: Reload | Ctrl+Q: Quit ",
     )
     .style(Style::default().fg(fg).bg(bg));
     f.render_widget(bar, area);

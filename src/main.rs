@@ -4,6 +4,7 @@ mod editor;
 mod models;
 mod sessions;
 mod sysmon;
+mod tricks;
 mod ui;
 
 use app::{App, CenterTab, FocusPane};
@@ -93,6 +94,10 @@ fn main() -> io::Result<()> {
                                 app.should_quit = true;
                                 continue;
                             }
+                            KeyCode::Char('e') => {
+                                app.toggle_all_messages_collapse();
+                                continue;
+                            }
                             KeyCode::Char('u') => {
                                 app.reload_config();
                                 continue;
@@ -123,6 +128,10 @@ fn main() -> io::Result<()> {
                             }
                             KeyCode::Char('t') => {
                                 app.new_terminal();
+                                continue;
+                            }
+                            KeyCode::Char('w') => {
+                                app.close_terminal();
                                 continue;
                             }
                             KeyCode::Char(']') => {
