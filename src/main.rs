@@ -38,7 +38,20 @@ fn main() -> io::Result<()> {
         app.poll_llm();
 
         if last_poll.elapsed() >= Duration::from_millis(1000) {
-            app.stats = sysmon::poll_stats(&mut sys);
+            let ssh_target = app
+                .config
+                .devices
+                .get(app.active_device)
+                .map(|d| d.ssh_target.trim().to_string())
+                .unwrap_or_default();
+
+            if ssh_target.is_empty() {
+                app.stats = sysmon::poll_stats(&mut sys);
+            } else if let Some(remote_stats) = sysmon::poll_remote_stats(&ssh_target) {
+                app.stats = remote_stats;
+            } else {
+                app.stats = sysmon::SysStats::default();
+            }
             last_poll = Instant::now();
         }
 
@@ -204,6 +217,7 @@ fn main() -> io::Result<()> {
                                     {
                                         if pos > 0 {
                                             app.selected_session = vis[pos - 1];
+                                            app.sync_device_from_session();
                                             if pos - 1 < app.sessions_scroll {
                                                 app.sessions_scroll = pos - 1;
                                             }
@@ -220,6 +234,7 @@ fn main() -> io::Result<()> {
                                     {
                                         if pos + 1 < vis.len() {
                                             app.selected_session = vis[pos + 1];
+                                            app.sync_device_from_session();
                                             if vis_h > 0 && pos + 1 >= app.sessions_scroll + vis_h {
                                                 app.sessions_scroll = (pos + 1) + 1 - vis_h;
                                             }

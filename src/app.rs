@@ -1,4 +1,4 @@
-use crate::config::UiConfig;
+use crate::config::{DeviceConfig, UiConfig};
 use crate::editor::SimpleEditor;
 use crate::models::{scan_models, LocalModel};
 use crate::sessions::{
@@ -143,6 +143,7 @@ pub struct UiRects {
     pub center_body: Rect,
     pub chat_input: Rect,
     pub system: Rect,
+    pub system_host_row: Rect,
     pub models: Rect,
     pub status: Rect,
     pub terminal: Rect,
@@ -159,6 +160,7 @@ pub struct App {
     pub center_tab: CenterTab,
     pub dir_tab: DirTab,
     pub help_scroll: u16,
+    pub active_device: usize,
     pub host_name: String,
     pub left_collapsed: bool,
     pub right_collapsed: bool,
@@ -204,7 +206,17 @@ impl App {
         let config = UiConfig::load();
         let start_dir = data_root();
         let first_term = MiniTerminal::new(1, start_dir.clone());
-        let models = scan_models(&config.ollama_url, &config.resolved_models_dir());
+        let initial_url = config
+            .devices
+            .first()
+            .map(|d| d.ollama_url.as_str())
+            .unwrap_or(config.ollama_url.as_str());
+        let initial_host = config
+            .devices
+            .first()
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| sysinfo::System::host_name().unwrap_or_else(|| "localhost".into()));
+        let models = scan_models(initial_url, &config.resolved_models_dir());
         let tricks = load_tricks();
         let gpu_layers = config.default_gpu_layers;
         let ram_limit_gb = config.default_ram_limit_gb;
@@ -215,7 +227,8 @@ impl App {
             center_tab: CenterTab::LlmTerminal,
             dir_tab: DirTab::Files,
             help_scroll: 0,
-            host_name: sysinfo::System::host_name().unwrap_or_else(|| "localhost".into()),
+            active_device: 0,
+            host_name: initial_host,
             left_collapsed: false,
             right_collapsed: false,
             sessions: load_sessions(),
@@ -255,8 +268,296 @@ impl App {
             should_quit: false,
         };
         app.refresh_dir();
+        app.sync_device_from_session();
         app.check_ollama_status();
         app
+    }
+
+    pub fn active_ollama_url(&self) -> &str {
+        self.config
+            .devices
+            .get(self.active_device)
+            .map(|d| d.ollama_url.as_str())
+            .unwrap_or(self.config.ollama_url.as_str())
+    }
+
+    fn push_system_note(&mut self, status: &str, msg: String) {
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.last_status = status.into();
+            session.messages.push(ChatMessage {
+                role: "system".into(),
+                content: msg,
+            });
+            save_session(session);
+            self.auto_scroll = true;
+        }
+    }
+
+    pub fn ensure_ssh_tunnel(&self, dev: &DeviceConfig) -> Result<(), String> {
+        if dev.ssh_target.trim().is_empty() {
+            return Ok(());
+        }
+
+        let tags_url = format!("{}/api/tags", dev.ollama_url.trim_end_matches('/'));
+        if let Ok(c) = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_millis(300))
+            .build()
+        {
+            if c.get(&tags_url)
+                .send()
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+        }
+
+        let forward = format!("127.0.0.1:{}:127.0.0.1:{}", dev.local_port, dev.remote_port);
+
+        let out = Command::new("ssh")
+            .args([
+                "-f",
+                "-N",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-L",
+                &forward,
+                dev.ssh_target.trim(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("ssh spawn error: {e}"))?;
+
+        if out.status.success() {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() {
+                format!("ssh tunnel failed for {}", dev.ssh_target)
+            } else {
+                format!("ssh failed: {err}")
+            })
+        }
+    }
+
+    pub fn sync_device_from_session(&mut self) {
+        let target_dev = self
+            .current_session()
+            .map(|s| s.device.clone())
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| self.config.devices.first().map(|d| d.name.clone()))
+            .unwrap_or_default();
+
+        if target_dev.is_empty() {
+            return;
+        }
+
+        if let Some(idx) = self
+            .config
+            .devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(&target_dev))
+        {
+            if idx != self.active_device {
+                self.active_device = idx;
+                let dev = self.config.devices[idx].clone();
+                self.host_name = dev.name.clone();
+                self.stats = SysStats::default();
+                let _ = self.ensure_ssh_tunnel(&dev);
+                self.models = scan_models(&dev.ollama_url, &self.config.resolved_models_dir());
+                self.models_scroll = 0;
+                self.check_ollama_status();
+            }
+        }
+    }
+
+    pub fn cycle_device(&mut self) {
+        if self.config.devices.is_empty() {
+            return;
+        }
+        self.active_device = (self.active_device + 1) % self.config.devices.len();
+        let dev = self.config.devices[self.active_device].clone();
+        self.host_name = dev.name.clone();
+        self.stats = SysStats::default();
+
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.device = dev.name.clone();
+            save_session(session);
+        }
+
+        let tunnel_note = match self.ensure_ssh_tunnel(&dev) {
+            Ok(()) => {
+                if dev.ssh_target.trim().is_empty() {
+                    format!("Switched to {} (local)", dev.name)
+                } else {
+                    format!("Switched to {} via SSH tunnel", dev.name)
+                }
+            }
+            Err(e) => format!("Switched to {} ({e})", dev.name),
+        };
+
+        self.models = scan_models(&dev.ollama_url, &self.config.resolved_models_dir());
+        self.models_scroll = 0;
+        self.check_ollama_status();
+        self.push_system_note(&tunnel_note, tunnel_note.clone());
+    }
+
+    pub fn configure_add_device(&mut self, args: &str) {
+        let parts: Vec<&str> = args.split_whitespace().collect();
+        if parts.len() < 2 {
+            self.push_system_note(
+                "Invalid args",
+                "Usage: /configure-add-device <name> <ollama_url> [ssh_target] [local_port] [remote_port]".into(),
+            );
+            return;
+        }
+
+        let name = parts[0].to_string();
+        if self
+            .config
+            .devices
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(&name))
+        {
+            self.push_system_note(
+                "Device exists",
+                format!("Device '{name}' already exists. Use /configure-edit-device instead."),
+            );
+            return;
+        }
+
+        let ollama_url = parts[1].to_string();
+        let ssh_target = parts
+            .get(2)
+            .filter(|s| **s != "-")
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let local_port = parts
+            .get(3)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(11435);
+        let remote_port = parts
+            .get(4)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(11434);
+
+        self.config.devices.push(DeviceConfig {
+            name: name.clone(),
+            ollama_url: ollama_url.clone(),
+            ssh_target: ssh_target.clone(),
+            local_port,
+            remote_port,
+        });
+        self.config.save();
+
+        self.push_system_note(
+            "Added device",
+            format!(
+                "Added device '{name}' (url: {ollama_url}, ssh: '{}', ports: {local_port}->{remote_port}) to ui_config.json.",
+                ssh_target
+            ),
+        );
+    }
+
+    pub fn configure_edit_device(&mut self, args: &str) {
+        let parts: Vec<&str> = args.split_whitespace().collect();
+        if parts.len() < 2 {
+            self.push_system_note(
+                "Invalid args",
+                "Usage: /configure-edit-device <name> <ollama_url> [ssh_target] [local_port] [remote_port]".into(),
+            );
+            return;
+        }
+
+        let target_name = parts[0];
+        let Some(idx) = self
+            .config
+            .devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(target_name))
+        else {
+            self.push_system_note("Not found", format!("Device '{target_name}' not found."));
+            return;
+        };
+
+        let dev = &mut self.config.devices[idx];
+        dev.ollama_url = parts[1].to_string();
+        if let Some(ssh) = parts.get(2) {
+            dev.ssh_target = if *ssh == "-" {
+                String::new()
+            } else {
+                ssh.to_string()
+            };
+        }
+        if let Some(lp) = parts.get(3).and_then(|s| s.parse::<u16>().ok()) {
+            dev.local_port = lp;
+        }
+        if let Some(rp) = parts.get(4).and_then(|s| s.parse::<u16>().ok()) {
+            dev.remote_port = rp;
+        }
+
+        let msg = format!(
+            "Updated device '{}' (url: {}, ssh: '{}', ports: {}->{}).",
+            dev.name, dev.ollama_url, dev.ssh_target, dev.local_port, dev.remote_port
+        );
+        self.config.save();
+
+        if idx == self.active_device {
+            let url = self.active_ollama_url().to_string();
+            self.models = scan_models(&url, &self.config.resolved_models_dir());
+            self.check_ollama_status();
+        }
+        self.push_system_note("Updated device", msg);
+    }
+
+    pub fn configure_remove_device(&mut self, args: &str) {
+        let name = args.trim();
+        if name.is_empty() {
+            self.push_system_note(
+                "Invalid args",
+                "Usage: /configure-remove-device <name>".into(),
+            );
+            return;
+        }
+        if self.config.devices.len() <= 1 {
+            self.push_system_note("Blocked", "Cannot remove the last remaining device.".into());
+            return;
+        }
+
+        let Some(idx) = self
+            .config
+            .devices
+            .iter()
+            .position(|d| d.name.eq_ignore_ascii_case(name))
+        else {
+            self.push_system_note("Not found", format!("Device '{name}' not found."));
+            return;
+        };
+
+        let removed = self.config.devices.remove(idx);
+        self.config.save();
+
+        if self.active_device >= self.config.devices.len() {
+            self.active_device = 0;
+        }
+        if let Some(dev) = self.config.devices.get(self.active_device) {
+            self.host_name = dev.name.clone();
+            self.models = scan_models(&dev.ollama_url, &self.config.resolved_models_dir());
+            self.check_ollama_status();
+        }
+
+        self.push_system_note(
+            "Removed device",
+            format!("Removed device '{}' from ui_config.json.", removed.name),
+        );
     }
 
     pub fn toggle_help_tab(&mut self) {
@@ -276,47 +577,9 @@ impl App {
             }
         }
 
-        let content = r#"# ai-dealer Help & Reference
-
-## Keyboard Shortcuts
-- **Tab** — Cycle focus across panes
-- **F1 / Ctrl+K** — Toggle **Help** tab in the Directory pane
-- **Ctrl+B** — Collapse / expand **Left** panel
-- **Ctrl+G** — Collapse / expand **Right** panel
-- **Ctrl+E** — Collapse / expand all chat messages
-- **Ctrl+N** — New isolated session
-- **Ctrl+R / F2** — Rename current session
-- **Ctrl+D** — Close & delete current session
-- **Ctrl+L** — Clear current session chat
-- **Ctrl+H** — Toggle archived session history
-- **Ctrl+T** — New mini terminal tab
-- **Ctrl+]** — Switch to next mini terminal
-- **Ctrl+W** — Close active mini terminal
-- **Ctrl+P** — Edit `models_dir` path inline
-- **Ctrl+U** — Reload `ui_config.json` & Tricks
-- **Ctrl+Q** — Quit `ai-dealer`
-
-## Slash Commands (LLM Terminal)
-- `/help` — Show this documentation (stored in `help.md`)
-- `/new [title]` — Create a new isolated session
-- `/rename <title>` — Rename the current session
-- `/close` — Close & delete the current session
-- `/clear` — Clear chat history in the current session
-- `/model <name>` — Switch the active model for this session
-- `/models-dir <path>` — Set & save custom `*.gguf` models folder
-- `/tricks` — List all House (`predefined`) and Custom (`user-defined`) Tricks
-- `/trick <name> [task]` — Run a Trick workflow as a system prompt
-- `/new-trick <name>` — Create a custom Trick `.md` template
-
-## Mouse Controls
-- Click **`◀` / `▶`** on the full-height divider rails to collapse/expand sidebars.
-- Click **`[▼]` / `[▶]`** message headers to fold/unfold individual replies.
-- Click **`Dir`** / **`Help`** tabs in the Directory pane to switch views.
-- Hover over any pane and scroll the **mouse wheel** to scroll that pane independently.
-"#;
-
-        let _ = fs::write(&path, content);
-        content.to_string()
+        const DEFAULT_HELP: &str = include_str!("../resources/help_commands.md");
+        let _ = fs::write(&path, DEFAULT_HELP);
+        DEFAULT_HELP.to_string()
     }
 
     pub fn session_name_exists(&self, name: &str, exclude_idx: Option<usize>) -> bool {
@@ -498,9 +761,16 @@ impl App {
 
     pub fn reload_config(&mut self) {
         self.config = UiConfig::load();
+        if self.active_device >= self.config.devices.len() {
+            self.active_device = 0;
+        }
+        if let Some(dev) = self.config.devices.get(self.active_device) {
+            self.host_name = dev.name.clone();
+        }
         self.gpu_layers = self.config.default_gpu_layers;
         self.ram_limit_gb = self.config.default_ram_limit_gb;
-        self.models = scan_models(&self.config.ollama_url, &self.config.resolved_models_dir());
+        let url = self.active_ollama_url().to_string();
+        self.models = scan_models(&url, &self.config.resolved_models_dir());
         self.tricks = load_tricks();
         self.check_ollama_status();
         if let Some(session) = self.sessions.get_mut(self.selected_session) {
@@ -601,7 +871,8 @@ impl App {
         self.config.save();
 
         let resolved = self.config.resolved_models_dir();
-        self.models = scan_models(&self.config.ollama_url, &resolved);
+        let url = self.active_ollama_url().to_string();
+        self.models = scan_models(&url, &resolved);
         self.models_scroll = 0;
 
         let msg = if resolved.is_dir() {
@@ -617,15 +888,7 @@ impl App {
             )
         };
 
-        if let Some(session) = self.sessions.get_mut(self.selected_session) {
-            session.last_status = "Updated models_dir".into();
-            session.messages.push(ChatMessage {
-                role: "system".into(),
-                content: msg,
-            });
-            save_session(session);
-            self.auto_scroll = true;
-        }
+        self.push_system_note("Updated models_dir", msg);
     }
 
     pub fn close_session(&mut self) {
@@ -648,6 +911,7 @@ impl App {
         if self.selected_session >= self.sessions.len() {
             self.selected_session = self.sessions.len() - 1;
         }
+        self.sync_device_from_session();
         self.chat_scroll = 0;
         self.auto_scroll = true;
     }
@@ -659,10 +923,14 @@ impl App {
         }
         if let Some(session) = self.sessions.get_mut(self.selected_session) {
             session.model = name.clone();
-            session.last_status = format!("Model set to {name}");
+            session.device = self.host_name.clone();
+            session.last_status = format!("Model set to {name} on {}", self.host_name);
             session.messages.push(ChatMessage {
                 role: "system".into(),
-                content: format!("Switched this session's model to '{name}'"),
+                content: format!(
+                    "Switched this session's model to '{name}' on '{}'",
+                    self.host_name
+                ),
             });
             save_session(session);
             self.auto_scroll = true;
@@ -670,7 +938,10 @@ impl App {
     }
 
     pub fn check_ollama_status(&mut self) {
-        let tags_url = format!("{}/api/tags", self.config.ollama_url.trim_end_matches('/'));
+        let tags_url = format!(
+            "{}/api/tags",
+            self.active_ollama_url().trim_end_matches('/')
+        );
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(600))
             .build();
@@ -821,6 +1092,7 @@ impl App {
         if !visible.contains(&self.selected_session) {
             if let Some(&first) = visible.first() {
                 self.selected_session = first;
+                self.sync_device_from_session();
                 self.auto_scroll = true;
             }
         }
@@ -867,6 +1139,7 @@ impl App {
             title,
             active: true,
             model: default_model(),
+            device: self.host_name.clone(),
             messages: vec![ChatMessage {
                 role: "system".into(),
                 content: "New isolated session started.".into(),
@@ -939,6 +1212,7 @@ impl App {
                     let vis = self.visible_session_indices();
                     if let Some(&idx) = vis.get(clicked_row) {
                         self.selected_session = idx;
+                        self.sync_device_from_session();
                         self.auto_scroll = true;
                     }
                 }
@@ -978,6 +1252,10 @@ impl App {
                     }
                 }
                 return;
+            } else if in_rect(self.rects.system_host_row) {
+                self.focus = FocusPane::System;
+                self.cycle_device();
+                return;
             } else if in_rect(self.rects.system) {
                 self.focus = FocusPane::System;
                 return;
@@ -1016,14 +1294,19 @@ impl App {
 
         if prompt == "/help" {
             let docs = self.load_or_create_help_md();
-            if let Some(session) = self.sessions.get_mut(self.selected_session) {
-                session.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: docs,
-                });
-                session.last_status = "Loaded help.md".into();
-                save_session(session);
-            }
+            self.push_system_note("Loaded help.md", docs);
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/configure-add-device") {
+            self.configure_add_device(rest.trim());
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/configure-edit-device") {
+            self.configure_edit_device(rest.trim());
+            return;
+        }
+        if let Some(rest) = prompt.strip_prefix("/configure-remove-device") {
+            self.configure_remove_device(rest.trim());
             return;
         }
         if prompt == "/clear" {
@@ -1044,13 +1327,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            if let Some(session) = self.sessions.get_mut(self.selected_session) {
-                session.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("Available Tricks:\n{list}"),
-                });
-                save_session(session);
-            }
+            self.push_system_note("Listed tricks", format!("Available Tricks:\n{list}"));
             return;
         }
         if let Some(rest) = prompt.strip_prefix("/new-trick ") {
@@ -1068,13 +1345,10 @@ impl App {
                     let _ = fs::write(&path, template);
                 }
                 self.tricks = load_tricks();
-                if let Some(session) = self.sessions.get_mut(self.selected_session) {
-                    session.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("Created custom trick: {}", path.display()),
-                    });
-                    save_session(session);
-                }
+                self.push_system_note(
+                    "Created trick",
+                    format!("Created custom trick: {}", path.display()),
+                );
             }
             return;
         }
@@ -1122,26 +1396,27 @@ impl App {
                     Some(trick.body.clone()),
                 )
             } else {
-                if let Some(session) = self.sessions.get_mut(self.selected_session) {
-                    session.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!(
-                            "Trick '{trick_name}' not found. Run /tricks to list available tricks."
-                        ),
-                    });
-                    save_session(session);
-                }
+                self.push_system_note(
+                    "Trick not found",
+                    format!(
+                        "Trick '{trick_name}' not found. Run /tricks to list available tricks."
+                    ),
+                );
                 return;
             }
         } else {
             (prompt, None)
         };
 
-        let (session_id, model, mut messages) =
+        let (session_id, model, session_device, mut messages) =
             if let Some(session) = self.sessions.get_mut(self.selected_session) {
                 if session.is_thinking {
                     session.last_status = "Already processing in this session...".into();
                     return;
+                }
+
+                if session.device.trim().is_empty() {
+                    session.device = self.host_name.clone();
                 }
 
                 session.messages.push(ChatMessage {
@@ -1162,6 +1437,7 @@ impl App {
                 (
                     session.id.clone(),
                     session.model.clone(),
+                    session.device.clone(),
                     all_msgs[skip..].to_vec(),
                 )
             } else {
@@ -1181,7 +1457,14 @@ impl App {
         let gpu_layers = self.gpu_layers;
         let num_ctx = self.config.default_num_ctx;
         let num_predict = self.config.default_num_predict;
-        let chat_url = format!("{}/api/chat", self.config.ollama_url.trim_end_matches('/'));
+        let target_url = self
+            .config
+            .devices
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(&session_device))
+            .map(|d| d.ollama_url.as_str())
+            .unwrap_or_else(|| self.active_ollama_url());
+        let chat_url = format!("{}/api/chat", target_url.trim_end_matches('/'));
 
         thread::spawn(move || {
             let client = reqwest::blocking::Client::builder()

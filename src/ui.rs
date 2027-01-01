@@ -88,6 +88,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     if app.right_collapsed {
         app.rects.system = Rect::default();
+        app.rects.system_host_row = Rect::default();
         app.rects.models = Rect::default();
         app.rects.status = Rect::default();
         draw_right_collapsed(f, right_area, &cfg);
@@ -347,40 +348,20 @@ fn draw_dir(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
             f.render_widget(List::new(items), chunks[1]);
         }
         DirTab::Help => {
-            let lines = vec![
-                Line::from(Span::styled(
-                    "Controls",
-                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                )),
-                Line::from("Tab      Cycle panes"),
-                Line::from("F1/C+K   Toggle Help tab"),
-                Line::from("Ctrl+B/G Fold L/R panel"),
-                Line::from("Ctrl+E   Fold all chat"),
-                Line::from("Ctrl+N   New session"),
-                Line::from("Ctrl+R   Rename session"),
-                Line::from("Ctrl+D   Delete session"),
-                Line::from("Ctrl+L   Clear chat"),
-                Line::from("Ctrl+T/] New/Next term"),
-                Line::from("Ctrl+W   Close term"),
-                Line::from("Ctrl+P   Models dir"),
-                Line::from("Ctrl+U   Reload config"),
-                Line::from("Ctrl+Q   Quit"),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "/ Commands",
-                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                )),
-                Line::from("/help"),
-                Line::from("/new [name]"),
-                Line::from("/rename <name>"),
-                Line::from("/close"),
-                Line::from("/clear"),
-                Line::from("/model <name>"),
-                Line::from("/models-dir <path>"),
-                Line::from("/tricks"),
-                Line::from("/trick <name> [task]"),
-                Line::from("/new-trick <name>"),
-            ];
+            let help_text = include_str!("../resources/help_commands.md");
+            let lines: Vec<Line> = help_text
+                .lines()
+                .map(|line| {
+                    if line.starts_with('#') {
+                        Line::from(Span::styled(
+                            line.trim_start_matches('#').trim().to_string(),
+                            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                        ))
+                    } else {
+                        Line::from(line.replace("**", ""))
+                    }
+                })
+                .collect();
 
             let max_scroll = (lines.len() as u16).saturating_sub(chunks[1].height);
             if app.help_scroll > max_scroll {
@@ -388,7 +369,9 @@ fn draw_dir(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
             }
 
             f.render_widget(
-                Paragraph::new(lines).scroll((app.help_scroll, 0)),
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((app.help_scroll, 0)),
                 chunks[1],
             );
         }
@@ -1016,6 +999,7 @@ fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
 fn draw_system(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    app.rects.system_host_row = Rect::default();
 
     let block = Block::default()
         .title(" System ")
@@ -1070,15 +1054,18 @@ fn draw_system(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         let r = Rect::new(inner.x, row_y, inner.width, 1);
         match kind {
             "host" => {
+                app.rects.system_host_row = r;
                 f.render_widget(
                     Paragraph::new(Line::from(vec![
                         Span::styled("Host: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled("◀ ", Style::default().fg(focus_color)),
                         Span::styled(
                             app.host_name.clone(),
                             Style::default()
                                 .fg(Color::White)
                                 .add_modifier(Modifier::BOLD),
                         ),
+                        Span::styled(" ▶", Style::default().fg(focus_color)),
                     ])),
                     r,
                 );

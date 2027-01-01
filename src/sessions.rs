@@ -2,28 +2,34 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub active: bool,
+    #[serde(default = "default_model")]
+    pub model: String,
+    #[serde(default)]
+    pub device: String,
+    pub messages: Vec<ChatMessage>,
+    #[serde(skip)]
+    pub is_thinking: bool,
+    #[serde(skip, default = "default_status")]
+    pub last_status: String,
+}
+
 pub fn default_model() -> String {
     "qwen2.5-coder:3b".into()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: String, // "user" | "assistant" | "system"
-    pub content: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Session {
-    pub id: String,
-    pub title: String,
-    pub active: bool, // true = active, false = passive (rendered in gray)
-    #[serde(default = "default_model")]
-    pub model: String,
-    pub messages: Vec<ChatMessage>,
-    #[serde(skip)]
-    pub is_thinking: bool,
-    #[serde(skip)]
-    pub last_status: String,
+fn default_status() -> String {
+    "Ready".into()
 }
 
 pub fn data_root() -> PathBuf {
@@ -38,49 +44,38 @@ pub fn data_root() -> PathBuf {
 pub fn load_sessions() -> Vec<Session> {
     let dir = data_root().join("sessions");
     let mut sessions = Vec::new();
-
-    if let Ok(entries) = fs::read_dir(dir) {
+    if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             if entry.path().extension().and_then(|s| s.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(entry.path()) {
                     if let Ok(mut s) = serde_json::from_str::<Session>(&raw) {
                         s.is_thinking = false;
-                        s.last_status = "Ready".into();
+                        if s.last_status.is_empty() {
+                            s.last_status = "Ready".into();
+                        }
                         sessions.push(s);
                     }
                 }
             }
         }
     }
-
     if sessions.is_empty() {
-        sessions.push(Session {
+        let s = Session {
             id: "active-1".into(),
-            title: "Current Agent Session".into(),
+            title: "Session 1".into(),
             active: true,
             model: default_model(),
+            device: String::new(),
             messages: vec![ChatMessage {
                 role: "system".into(),
-                content: format!("Isolated workspace ready at {}", data_root().display()),
+                content: "Isolated workspace ready.".into(),
             }],
             is_thinking: false,
             last_status: "Ready".into(),
-        });
-        sessions.push(Session {
-            id: "old-1".into(),
-            title: "Refactor notes (archived)".into(),
-            active: false,
-            model: default_model(),
-            messages: vec![ChatMessage {
-                role: "assistant".into(),
-                content: "Previous session archived in read-only gray state.".into(),
-            }],
-            is_thinking: false,
-            last_status: "Archived".into(),
-        });
+        };
+        save_session(&s);
+        sessions.push(s);
     }
-
-    // Active sessions first, passive sessions below
     sessions.sort_by(|a, b| b.active.cmp(&a.active).then(a.title.cmp(&b.title)));
     sessions
 }
