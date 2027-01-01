@@ -4,44 +4,32 @@ A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for r
 
 ## Features
 
-- **Tricks Workflow System (Predefined & User-Defined):** Markdown-based workflows (similar to reusable skills/commands) that define a flow and structure instead of rigid terminal commands.
+- **Collapsible Sidebars with Full-Height Divider Rails:** Reclaim center workspace width whenever needed.
+  - **Left & Right Panel Toggling:** Press **`Ctrl+B`** (Left) or **`Ctrl+G`** (Right), or click the centered **`◀`** / **`▶`** arrows on the full-height vertical divider rails.
+  - **Minimal Collapsed Left Strip:** When collapsed, the Left panel shrinks to a compact 6-column rail showing the active session badge (e.g., `S14`) and thinking spinner indicator.
+- **System Host Name Telemetry:** Displays `Host: <hostname>` above the CPU, RAM, and VRAM gauges in the `System` pane (preparing for multi-host session management).
+- **Per-Pane Mouse & Keyboard Scrolling:** Hover over any pane (`Sessions`, `Dir`, `Help`, `Terminal`, `System`, `Models`, `Status`, or `Center`) and scroll the mouse wheel independently—with scroll-aware click hit-testing across lists.
+- **Built-in Help Tab & `/help` Documentation:**
+  - **Tabbed Directory Pane (`Dir` | `Help`):** Click **`Help`** or press **`F1`** / **`Ctrl+K`** to toggle a scrollable Controls & `/` Commands cheat sheet (labels and placement configurable in `ui_config.json`).
+  - **`/help` Command:** Auto-generates and loads `help.md` inside your data directory and renders it cleanly in the chat pane.
+- **Collision-Safe, Unique Sessions:**
+  - **Unique Names & Nanosecond IDs:** Enforces case-insensitive unique session names on creation and rename, fills the lowest unused `Session N` slot, and uses nanosecond timestamps (`active-<nanos>`) so rapid `Ctrl+N` presses never overwrite existing JSON files.
+  - **Configurable Session Cap:** Limits total sessions via `max_sessions` (default `20`) in `ui_config.json`.
+  - **Background Status:** Processing indicators (`⠋ Thinking...`) and `last_status` stay scoped strictly to the session running the prompt.
+  - **Session Management:** Create (`Ctrl+N` / `/new`), rename inline (`Ctrl+R` or `F2` / `/rename`), clear (`Ctrl+L` / `/clear`), or close and delete (`Ctrl+D` / `/close`) sessions directly inside the TUI.
+- **Tricks Workflow System (Predefined & User-Defined):** Markdown-based workflows that define a flow and structure instead of rigid terminal commands.
   - **Two-Tier Folders:** Stores built-in House Tricks under `tricks/predefined/` (auto-seeds `architect.md`, `code-review.md`, and `debug-flow.md`) and custom flows under `tricks/user-defined/`.
   - **Slash Commands:** List all tricks (`/tricks`), create a new custom trick template (`/new-trick <name>`), or run a trick's workflow as a system prompt for the current turn (`/trick <name> [task]`).
-- **Collapsible Chat & Markdown Formatting:** Better visual separation between user and LLM replies without endless scrolling.
+- **Collapsible Chat & Markdown Formatting:**
   - **Distinct Badges & Left Rails:** Renders color-coded `[▼] YOU`, `[▼] LLM`, and `[▼] SYS` header bars with matching vertical `│` rails down the left edge of each message body.
   - **Reliable Click-to-Fold:** Pre-wraps lines via `wrap_spans` (`1 Line = 1 exact terminal row`) so clicking any `[▼]` / `[▶]` header toggles that single message consistently—even when scrolled or after collapsing messages above it.
   - **Fold All (`Ctrl+E`):** Collapse or expand every message in the current session at once. State is tracked per session via a `HashSet<(String, usize)>`.
   - **Lightweight Markdown Rendering:** Splits newlines properly and styles `#` headings, `**bold**` text, and `---` / `***` horizontal dividers.
-- **Isolated Per-Session Chats:** Run multiple independent sessions side by side without state bleeding across chats.
-  - **Independent History & Model:** Each session tracks its own conversation log and assigned model (persisted as JSON under `sessions/`).
-  - **Background Status:** Processing indicators (`⠋ Thinking...`) and `last_status` stay scoped strictly to the session running the prompt.
-  - **Session Management:** Create (`Ctrl+N` / `/new`), rename inline (`Ctrl+R` or `F2` / `/rename`), clear (`Ctrl+L` / `/clear`), or close and delete (`Ctrl+D` / `/close`) sessions directly inside the TUI.
-- **Scrollable Prompt Input & Cursor Navigation:** Long prompts never clip against the terminal border.
-  - **Horizontal Scrolling Window:** Keeps the visible slice of your prompt centered around the cursor as you type past the right edge.
-  - **Full Mid-Line Editing:** Move back and forth with `←` / `→`, jump with `Home` / `End`, and insert or remove characters anywhere using `Backspace` and `Delete`.
-- **Configurable Model Directory (`models_dir`):** Point `ai-dealer` at any Linux or Windows folder containing standalone `*.gguf` files.
-  - **Inline Path Input (`Ctrl+P`):** Press `Ctrl+P` or run `/models-dir <path>` to enter a path (supports `~` expansion on both Linux and Windows).
-  - **Persistent & Immediate Rescan:** Saves the path to `ui_config.json` and immediately rescans the folder alongside Ollama's API models.
-  - **Clean Empty State:** Displays `None` for the active model when no local or Ollama models are installed instead of a hardcoded fallback.
-- **JSON-Driven UI Configuration:** Automatically generates and reads `ui_config.json` to customize layout proportions, theme colors, Ollama endpoint, model directory, and default inference parameters.
-  - **Live Reload (`Ctrl+U`):** Edit column widths, pane heights, border/accent hex colors, GPU/RAM defaults, or Trick `.md` files and reload without restarting.
-- **Non-Blocking Background Inference:** Prompts execute on background threads via `std::sync::mpsc`, keeping the UI responsive while models generate.
-  - **Concurrent Workspace Access:** Switch tabs, browse files, run shell commands, or chat in another session without waiting for inference to finish.
-  - **Timeout Protection:** Uses a `600s` request timeout so long reasoning runs do not prematurely fail as `OFFLINE`.
-- **Per-Session Model Switching:** Assign a different local model to each session from the Models pane or via `/model <name>`.
-  - **Friendly Model Names:** Queries `<ollama_url>/api/tags` to display readable names (e.g., `deepseek-r1:8b`, `qwen2.5-coder:3b`) instead of raw SHA-256 blob hashes.
-- **Hybrid VRAM + RAM Offloading & Context Caps:** Sends explicit Ollama options on every request so models spill cleanly into system RAM instead of exhausting limited GPU VRAM (e.g., 4 GB laptop GPUs).
-  - **Configurable Defaults:** `num_ctx: 2048`, `num_gpu: 18`, and `num_predict: 512` (adjustable in `ui_config.json`).
-  - **Sliding Window:** Only the last 10 user/assistant messages are sent per turn.
-- **Cross-Platform Support (Linux & Windows):**
-  - Uses `dirs::data_local_dir()` for OS-native storage (`~/.local/share/ai-dealer/` on Linux, `%LOCALAPPDATA%\ai-dealer\` on Windows).
-  - Filters for `KeyEventKind::Press` to prevent double keystrokes on Windows consoles.
-  - Built-in mini terminal automatically uses `sh -c` on Linux and `cmd /C` on Windows (both `clear` and `cls` clear output), and supports creating (`Ctrl+T` / `[+]`), switching (`Ctrl+]` / `[⇄]`), and closing (`Ctrl+W` / red `[x]`) terminal tabs.
-- **Multi-Pane Cockpit Layout:**
-  - **Left Column:** Active & archived (gray) Sessions, interactive File Directory browser, and tabbed Mini Terminal (`[+]` new, `[⇄]` switch, `[x]` close).
-  - **Center Column:** Tabbed `1: LLM Terminal` and `2: Editor` with visible cursors and arrow-key navigation.
-  - **Right Column:** Live System Usage (CPU, RAM, Nvidia VRAM via `nvidia-smi`), clickable Models list, and Status panel (`ONLINE`/`OFFLINE`, active model, thinking state, GPU/RAM budget, last status).
-- **Full Mouse & Keyboard Support:** Click panes, tabs, sessions, directories, files (opens directly in Editor), models, terminal buttons, and message fold arrows; scroll chat history with the mouse wheel or arrow/page keys.
+- **Scrollable Prompt Input & Cursor Navigation:** Long prompts never clip against the terminal border. Supports `←` / `→`, `Home` / `End`, `Backspace`, and `Delete` with horizontal scrolling.
+- **Configurable Model Directory (`models_dir`):** Press `Ctrl+P` or run `/models-dir <path>` to enter a Linux or Windows folder containing `*.gguf` files (supports `~` expansion). Displays `None` when no models are installed.
+- **JSON-Driven UI Configuration:** Automatically generates and reads `ui_config.json` to customize layout proportions, theme colors, Ollama endpoint, model directory, `max_sessions`, tab labels, and default inference parameters. Press **`Ctrl+U`** to live-reload.
+- **Non-Blocking Background Inference:** Executes Ollama requests on background threads via `std::sync::mpsc` with a `600s` timeout and hybrid VRAM + RAM offloading (`num_ctx: 2048`, `num_gpu: 18`, `num_predict: 512`, sliding window of the last 10 messages).
+- **Cross-Platform Support (Linux & Windows):** Uses `dirs::data_local_dir()` for OS-native storage, filters `KeyEventKind::Press` to prevent double keystrokes on Windows, and runs `sh -c` (Linux) or `cmd /C` (Windows) in the embedded mini terminal (`Ctrl+T` / `[+]` new, `Ctrl+]` / `[⇄]` switch, `Ctrl+W` / `[x]` close).
 
 ## Prerequisites
 
@@ -60,11 +48,9 @@ cd ai-dealer
 cargo install --path .
 ```
 
-This compiles the release binary and installs it to `~/.cargo/bin/ai-dealer` (or `%USERPROFILE%\.cargo\bin\ai-dealer.exe` on Windows). When pulling updates, run `cargo install --path . --force` to overwrite the previous binary.
+When pulling updates, run `cargo install --path . --force` to overwrite the previous binary.
 
 ### System-wide install on Linux (`/usr/local/bin`)
-
-If `~/.cargo/bin` is not in your `PATH` or you want the command available for all users:
 
 ```bash
 git clone [https://github.com/SatyajeetDash04/ai-dealer.git](https://github.com/SatyajeetDash04/ai-dealer.git)
@@ -86,8 +72,8 @@ cargo run --release
 ```bash
 git status
 cargo install --path . --force
-git add README.md src/main.rs src/app.rs src/ui.rs src/tricks.rs
-git commit -m "Add Tricks system, collapsible markdown chat, terminal close, and Windows fixes"
+git add README.md src/main.rs src/app.rs src/ui.rs src/config.rs src/tricks.rs
+git commit -m "Add collapsible sidebar rails, host telemetry, per-pane scrolling, Help tab, /help, and unique session IDs"
 git push
 ```
 
@@ -114,13 +100,14 @@ ai-dealer
 
 | Command | Action | Scope |
 | :--- | :--- | :--- |
+| `/help` | Show documentation (auto-creates & loads `help.md`) | Global |
 | `/tricks` | List all House (`predefined`) and Custom (`user-defined`) Tricks | Global |
 | `/trick <name> [task]` | Run a Trick's Markdown workflow as a system prompt | Current turn |
 | `/new-trick <name>` | Create a new custom Trick template in `tricks/user-defined/` | Global |
 | `/model <name>` | Switch the active Ollama model | Current session only |
 | `/models-dir <path>` | Set & save the custom `*.gguf` models folder (Linux or Windows path) | Global (`ui_config.json`) |
 | `/new [title]` | Create and switch to a new isolated session | Workspace |
-| `/rename <title>` | Rename the current session | Current session |
+| `/rename <title>` | Rename the current session (enforces unique names) | Current session |
 | `/close` | Close and delete the current session | Current session |
 | `/clear` | Clear chat history | Current session only |
 
@@ -129,6 +116,8 @@ ai-dealer
 | Shortcut / Action | Description | Scope |
 | :--- | :--- | :--- |
 | `Tab` | Cycle focus across panes (`Sessions` → `Dir` → `Center` → `System` → `Models` → `Terminal`) | Global |
+| `F1` / `Ctrl+K` | Toggle `Help` tab in the Directory pane (auto-expands left panel) | Global |
+| `Ctrl+B` / `Ctrl+G` | Collapse or expand Left / Right sidebars | Global |
 | `1` / `2` | Switch center pane between `LLM Terminal` and `Editor` | When not typing in Center/Terminal |
 | `←` / `→` / `Home` / `End` | Move cursor inside the prompt box (auto-scrolls horizontally) | LLM Terminal prompt |
 | `Backspace` / `Delete` | Delete character before / at cursor | LLM Terminal prompt |
@@ -143,8 +132,8 @@ ai-dealer
 | `Ctrl+T` | Create a new mini terminal tab | Terminal pane |
 | `Ctrl+W` | Close the active mini terminal tab | Terminal pane |
 | `Ctrl+]` | Switch between open mini terminals | Terminal pane |
-| `↑` / `↓` / `PgUp` / `PgDn` | Scroll chat history or move cursor | LLM Terminal / Editor |
-| Mouse Click / Wheel | Focus panes, switch tabs/models/sessions, open files, create/switch/close terminals, fold/unfold messages, scroll chat | Global |
+| `↑` / `↓` / `PgUp` / `PgDn` | Scroll chat/help/terminal history or move cursor | Active pane |
+| Mouse Click / Wheel | Focus panes, switch tabs/models/sessions, open files, toggle sidebar rails, fold/unfold messages, scroll hovered pane | Global |
 | `Ctrl+Q` | Quit cleanly | Global |
 
 ## Configuration & Storage
@@ -158,7 +147,8 @@ ai-dealer
 
 Inside the data root:
 
-- `ui_config.json` — Layout percentages, theme colors (named colors or `#RRGGBB`), Ollama URL, `models_dir`, and default inference limits.
+- `ui_config.json` — Layout percentages, theme colors (named colors or `#RRGGBB`), Ollama URL, `models_dir`, `max_sessions`, tab settings, and default inference limits.
+- `help.md` — Markdown reference documentation loaded by `/help`.
 - `sessions/` — JSON files storing each session's history, title, and assigned model.
 - `models/` — Default directory for standalone `*.gguf` files.
 - `tricks/predefined/` — Built-in House Tricks (`architect.md`, `code-review.md`, `debug-flow.md`).
@@ -170,6 +160,9 @@ Inside the data root:
 | Parameter | Default | Purpose |
 | :--- | :--- | :--- |
 | `models_dir` | `<data_root>/models` | Custom Linux or Windows path scanned for `*.gguf` files |
+| `max_sessions` | `20` | Maximum number of allowed sessions |
+| `help_tab_position` | `"dir"` | Configured placement for the Help tab |
+| `dir_tabs` | `["Dir", "Help"]` | Labels for the Directory pane tabs |
 | `left_col_pct` / `center_col_pct` / `right_col_pct` | `24` / `48` / `28` | Horizontal column width percentages |
 | `sessions_pct` / `dir_pct` / `terminal_min_height` | `28` / `32` / `8` | Left column vertical layout |
 | `system_height` / `models_pct` / `status_min_height` | `9` / `45` / `7` | Right column vertical layout |

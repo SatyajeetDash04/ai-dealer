@@ -1,4 +1,4 @@
-use crate::app::{App, CenterTab, FocusPane};
+use crate::app::{App, CenterTab, DirTab, FocusPane};
 use crate::config::UiConfig;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -16,48 +16,196 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .constraints([Constraint::Min(3), Constraint::Length(1)])
         .split(f.area());
 
+    let left_constraint = if app.left_collapsed {
+        Constraint::Length(6)
+    } else {
+        Constraint::Percentage(cfg.left_col_pct)
+    };
+    let right_constraint = if app.right_collapsed {
+        Constraint::Length(3)
+    } else {
+        Constraint::Percentage(cfg.right_col_pct)
+    };
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(cfg.left_col_pct),
-            Constraint::Percentage(cfg.center_col_pct),
-            Constraint::Percentage(cfg.right_col_pct),
+            left_constraint,
+            Constraint::Length(1),
+            Constraint::Min(20),
+            Constraint::Length(1),
+            right_constraint,
         ])
         .split(root[0]);
 
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(cfg.sessions_pct),
-            Constraint::Percentage(cfg.dir_pct),
-            Constraint::Min(cfg.terminal_min_height),
-        ])
-        .split(cols[0]);
+    let (left_area, left_rail, center_area, right_rail, right_area) =
+        (cols[0], cols[1], cols[2], cols[3], cols[4]);
 
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(cfg.system_height),
-            Constraint::Percentage(cfg.models_pct),
-            Constraint::Min(cfg.status_min_height),
-        ])
-        .split(cols[2]);
+    if app.left_collapsed {
+        app.rects.sessions = Rect::default();
+        app.rects.dir = Rect::default();
+        app.rects.dir_tab_1 = Rect::default();
+        app.rects.dir_tab_2 = Rect::default();
+        app.rects.terminal = Rect::default();
+        draw_left_collapsed(f, app, left_area, &cfg);
+    } else {
+        let left = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Percentage(cfg.sessions_pct),
+                Constraint::Percentage(cfg.dir_pct),
+                Constraint::Min(cfg.terminal_min_height),
+            ])
+            .split(left_area);
 
-    app.rects.sessions = left[0];
-    app.rects.dir = left[1];
-    app.rects.terminal = left[2];
-    app.rects.system = right[0];
-    app.rects.models = right[1];
-    app.rects.status = right[2];
+        app.rects.sessions = left[0];
+        app.rects.dir = left[1];
+        app.rects.terminal = left[2];
 
-    draw_sessions(f, app, left[0], &cfg);
-    draw_dir(f, app, left[1], &cfg);
-    draw_terminal(f, app, left[2], &cfg);
-    draw_center_panel(f, app, cols[1], &cfg);
-    draw_system(f, app, right[0], &cfg);
-    draw_models(f, app, right[1], &cfg);
-    draw_status_panel(f, app, right[2], &cfg);
+        draw_sessions(f, app, left[0], &cfg);
+        draw_dir(f, app, left[1], &cfg);
+        draw_terminal(f, app, left[2], &cfg);
+    }
+
+    draw_panel_rail(
+        f,
+        left_rail,
+        app.left_collapsed,
+        true,
+        &cfg,
+        &mut app.rects.left_toggle_btn,
+    );
+    draw_panel_rail(
+        f,
+        right_rail,
+        app.right_collapsed,
+        false,
+        &cfg,
+        &mut app.rects.right_toggle_btn,
+    );
+
+    draw_center_panel(f, app, center_area, &cfg);
+
+    if app.right_collapsed {
+        app.rects.system = Rect::default();
+        app.rects.models = Rect::default();
+        app.rects.status = Rect::default();
+        draw_right_collapsed(f, right_area, &cfg);
+    } else {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(cfg.system_height),
+                Constraint::Percentage(cfg.models_pct),
+                Constraint::Min(cfg.status_min_height),
+            ])
+            .split(right_area);
+
+        app.rects.system = right[0];
+        app.rects.models = right[1];
+        app.rects.status = right[2];
+
+        draw_system(f, app, right[0], &cfg);
+        draw_models(f, app, right[1], &cfg);
+        draw_status_panel(f, app, right[2], &cfg);
+    }
+
     draw_status_bar(f, &cfg, root[1]);
+}
+
+fn draw_panel_rail(
+    f: &mut Frame,
+    area: Rect,
+    collapsed: bool,
+    is_left: bool,
+    cfg: &UiConfig,
+    out_rect: &mut Rect,
+) {
+    let border_color = UiConfig::parse_color(&cfg.border_color, Color::DarkGray);
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    let mid_y = area.y + area.height / 2;
+
+    *out_rect = Rect::new(
+        area.x,
+        mid_y.saturating_sub(1),
+        area.width,
+        3.min(area.height),
+    );
+
+    let glyph = match (is_left, collapsed) {
+        (true, false) => "◀",
+        (true, true) => "▶",
+        (false, false) => "▶",
+        (false, true) => "◀",
+    };
+
+    let mut rail_lines = Vec::with_capacity(area.height as usize);
+    for y in area.y..area.y + area.height {
+        if y == mid_y {
+            rail_lines.push(Line::from(Span::styled(
+                glyph,
+                Style::default()
+                    .fg(focus_color)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        } else {
+            rail_lines.push(Line::from(Span::styled(
+                "│",
+                Style::default().fg(border_color),
+            )));
+        }
+    }
+
+    f.render_widget(Paragraph::new(rail_lines), area);
+}
+
+fn draw_left_collapsed(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+
+    let active_short = app
+        .current_session()
+        .map(|s| {
+            if let Some(num) = s.title.strip_prefix("Session ") {
+                format!("S{}", num.trim())
+            } else {
+                s.title.chars().take(4).collect()
+            }
+        })
+        .unwrap_or_else(|| "—".into());
+
+    let indicator = if app.current_is_thinking() {
+        Span::styled(
+            format!("{} ", app.spinner_char()),
+            Style::default().fg(Color::Yellow),
+        )
+    } else {
+        Span::styled("● ", Style::default().fg(accent))
+    };
+
+    let p = Paragraph::new(vec![
+        Line::from(vec![indicator]),
+        Line::from(Span::styled(
+            active_short,
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )),
+    ])
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(false, cfg)),
+    );
+    f.render_widget(p, area);
+}
+
+fn draw_right_collapsed(f: &mut Frame, area: Rect, cfg: &UiConfig) {
+    f.render_widget(
+        Block::default()
+            .borders(Borders::LEFT)
+            .border_style(pane_border_style(false, cfg)),
+        area,
+    );
 }
 
 fn pane_border_style(focused: bool, cfg: &UiConfig) -> Style {
@@ -68,11 +216,20 @@ fn pane_border_style(focused: bool, cfg: &UiConfig) -> Style {
     }
 }
 
-fn draw_sessions(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_sessions(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let spinner = app.spinner_char();
-    let items: Vec<ListItem> = app
-        .visible_session_indices()
+    let vis = app.visible_session_indices();
+    let inner_h = area.height.saturating_sub(2) as usize;
+
+    let max_scroll = vis.len().saturating_sub(inner_h.max(1));
+    if app.sessions_scroll > max_scroll {
+        app.sessions_scroll = max_scroll;
+    }
+
+    let items: Vec<ListItem> = vis
         .into_iter()
+        .skip(app.sessions_scroll)
+        .take(inner_h.max(1))
         .map(|i| {
             let s = &app.sessions[i];
             let prefix = if s.is_thinking {
@@ -97,9 +254,9 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
         .collect();
 
     let title = if app.show_history {
-        " Sessions (Ctrl+R: Rename) "
+        format!(" Sessions ({}/{}) ", app.sessions.len(), cfg.max_sessions)
     } else {
-        " Sessions (Active) "
+        " Sessions (Active) ".to_string()
     };
 
     let list = List::new(items).block(
@@ -111,42 +268,134 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     f.render_widget(list, area);
 }
 
-fn draw_dir(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_dir(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
-    let items: Vec<ListItem> = app
-        .dir_entries
-        .iter()
-        .enumerate()
-        .map(|(i, (name, is_dir))| {
-            let icon = if *is_dir { "▸ " } else { "  " };
-            let mut style = if *is_dir {
-                Style::default().fg(focus_color)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            if i == app.selected_dir_idx && app.focus == FocusPane::Dir {
-                style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
-            }
-            ListItem::new(format!("{icon}{name}")).style(style)
-        })
-        .collect();
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
 
-    let dir_name = app
-        .current_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("/");
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(pane_border_style(app.focus == FocusPane::Dir, cfg));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
 
-    let list = List::new(items).block(
-        Block::default()
-            .title(format!(" Dir: {dir_name} "))
-            .borders(Borders::ALL)
-            .border_style(pane_border_style(app.focus == FocusPane::Dir, cfg)),
+    if inner.height < 2 || inner.width < 4 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(inner);
+
+    let tab1 = cfg.dir_tabs.first().map(|s| s.as_str()).unwrap_or("Dir");
+    let tab2 = cfg.dir_tabs.get(1).map(|s| s.as_str()).unwrap_or("Help");
+
+    // Exact hitbox widths matching Ratatui Tabs padding (1 space left/right) + " │ " divider (3 chars)
+    let tab1_w = (tab1.chars().count() + 2) as u16;
+    let tab2_w = (tab2.chars().count() + 2) as u16;
+    let tab2_x = chunks[0].x.saturating_add(tab1_w).saturating_add(3);
+
+    app.rects.dir_tab_1 = Rect::new(chunks[0].x, chunks[0].y, tab1_w.min(chunks[0].width), 1);
+    app.rects.dir_tab_2 = Rect::new(
+        tab2_x,
+        chunks[0].y,
+        tab2_w.min(chunks[0].x + chunks[0].width.saturating_sub(tab2_x)),
+        1,
     );
-    f.render_widget(list, area);
+
+    let selected = match app.dir_tab {
+        DirTab::Files => 0,
+        DirTab::Help => 1,
+    };
+    let tabs = Tabs::new(vec![tab1, tab2])
+        .select(selected)
+        .highlight_style(
+            Style::default()
+                .fg(focus_color)
+                .add_modifier(Modifier::BOLD),
+        );
+    f.render_widget(tabs, chunks[0]);
+
+    match app.dir_tab {
+        DirTab::Files => {
+            let inner_h = chunks[1].height as usize;
+            let max_scroll = app.dir_entries.len().saturating_sub(inner_h.max(1));
+            if app.dir_scroll > max_scroll {
+                app.dir_scroll = max_scroll;
+            }
+
+            let items: Vec<ListItem> = app
+                .dir_entries
+                .iter()
+                .enumerate()
+                .skip(app.dir_scroll)
+                .take(inner_h.max(1))
+                .map(|(i, (name, is_dir))| {
+                    let icon = if *is_dir { "▸ " } else { "  " };
+                    let mut style = if *is_dir {
+                        Style::default().fg(focus_color)
+                    } else {
+                        Style::default().fg(Color::White)
+                    };
+                    if i == app.selected_dir_idx && app.focus == FocusPane::Dir {
+                        style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+                    }
+                    ListItem::new(format!("{icon}{name}")).style(style)
+                })
+                .collect();
+
+            f.render_widget(List::new(items), chunks[1]);
+        }
+        DirTab::Help => {
+            let lines = vec![
+                Line::from(Span::styled(
+                    "Controls",
+                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                )),
+                Line::from("Tab      Cycle panes"),
+                Line::from("F1/C+K   Toggle Help tab"),
+                Line::from("Ctrl+B/G Fold L/R panel"),
+                Line::from("Ctrl+E   Fold all chat"),
+                Line::from("Ctrl+N   New session"),
+                Line::from("Ctrl+R   Rename session"),
+                Line::from("Ctrl+D   Delete session"),
+                Line::from("Ctrl+L   Clear chat"),
+                Line::from("Ctrl+T/] New/Next term"),
+                Line::from("Ctrl+W   Close term"),
+                Line::from("Ctrl+P   Models dir"),
+                Line::from("Ctrl+U   Reload config"),
+                Line::from("Ctrl+Q   Quit"),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "/ Commands",
+                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                )),
+                Line::from("/help"),
+                Line::from("/new [name]"),
+                Line::from("/rename <name>"),
+                Line::from("/close"),
+                Line::from("/clear"),
+                Line::from("/model <name>"),
+                Line::from("/models-dir <path>"),
+                Line::from("/tricks"),
+                Line::from("/trick <name> [task]"),
+                Line::from("/new-trick <name>"),
+            ];
+
+            let max_scroll = (lines.len() as u16).saturating_sub(chunks[1].height);
+            if app.help_scroll > max_scroll {
+                app.help_scroll = max_scroll;
+            }
+
+            f.render_widget(
+                Paragraph::new(lines).scroll((app.help_scroll, 0)),
+                chunks[1],
+            );
+        }
+    }
 }
 
-fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_models(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let active_model = app.active_model().to_string();
     let active_color = if active_model == "None" {
@@ -154,6 +403,13 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     } else {
         Color::White
     };
+
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let list_h = inner_h.saturating_sub(1).max(1);
+    let max_scroll = app.models.len().saturating_sub(list_h);
+    if app.models_scroll > max_scroll {
+        app.models_scroll = max_scroll;
+    }
 
     let mut items: Vec<ListItem> = vec![ListItem::new(Line::from(vec![
         Span::styled(
@@ -175,7 +431,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
                 .style(Style::default().fg(Color::DarkGray)),
         );
     } else {
-        for m in &app.models {
+        for m in app.models.iter().skip(app.models_scroll).take(list_h) {
             let is_active = m.name == active_model;
             let prefix = if is_active { "★ " } else { "• " };
             let style = if is_active {
@@ -198,7 +454,7 @@ fn draw_models(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     f.render_widget(list, area);
 }
 
-fn draw_status_panel(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_status_panel(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
 
@@ -256,12 +512,21 @@ fn draw_status_panel(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
         ]),
     ];
 
-    let p = Paragraph::new(lines).wrap(Wrap { trim: true }).block(
-        Block::default()
-            .title(" Status ")
-            .borders(Borders::ALL)
-            .border_style(pane_border_style(false, cfg)),
-    );
+    let inner_h = area.height.saturating_sub(2);
+    let max_scroll = (lines.len() as u16).saturating_sub(inner_h);
+    if app.status_scroll > max_scroll {
+        app.status_scroll = max_scroll;
+    }
+
+    let p = Paragraph::new(lines)
+        .wrap(Wrap { trim: true })
+        .scroll((app.status_scroll, 0))
+        .block(
+            Block::default()
+                .title(" Status ")
+                .borders(Borders::ALL)
+                .border_style(pane_border_style(false, cfg)),
+        );
     f.render_widget(p, area);
 }
 
@@ -278,8 +543,8 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         ])
         .split(area);
 
-    let term = &app.terminals[app.active_terminal];
     let term_count = app.terminals.len();
+    let term = &mut app.terminals[app.active_terminal];
 
     let header_cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -344,8 +609,14 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         }
     }
 
-    let skip = wrapped_lines.len().saturating_sub(inner_h);
-    let visible_lines: Vec<Line> = wrapped_lines.into_iter().skip(skip).collect();
+    let max_term_scroll = wrapped_lines.len().saturating_sub(inner_h) as u16;
+    if term.scroll > max_term_scroll {
+        term.scroll = max_term_scroll;
+    }
+    let skip = wrapped_lines
+        .len()
+        .saturating_sub(inner_h + term.scroll as usize);
+    let visible_lines: Vec<Line> = wrapped_lines.into_iter().skip(skip).take(inner_h).collect();
 
     let out_block = Paragraph::new(visible_lines).block(
         Block::default()
@@ -465,7 +736,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
             let raw_lines: Vec<&str> = msg.content.lines().collect();
             let line_count = raw_lines.len().max(1);
 
-            // Header row is always exactly 1 terminal row (truncated cleanly to inner_width)
             let header_idx = lines.len();
             header_line_indices.push((header_idx, msg_idx));
 
@@ -474,7 +744,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
                 .bg(body_tint)
                 .add_modifier(Modifier::BOLD);
 
-            let prefix_len = 3 + 1 + label.chars().count(); // "[▼] " + " LLM "
+            let prefix_len = 3 + 1 + label.chars().count();
             let max_meta_w = inner_width.saturating_sub(prefix_len);
             let meta = if collapsed {
                 let raw_preview = raw_lines.first().copied().unwrap_or("").trim();
@@ -522,7 +792,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
                 }
             }
 
-            // Spacer between messages (1 exact row)
             lines.push(Line::from(""));
         }
     }
@@ -545,7 +814,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         ]));
     }
 
-    // 1 Line == 1 exact screen row, so scroll and hit-testing match reliably
     let total_lines = lines.len() as u16;
     let max_scroll = total_lines.saturating_sub(inner_height);
 
@@ -564,7 +832,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         }
     }
 
-    // No .wrap() needed — every Line is already pre-wrapped to inner_width
     let history = Paragraph::new(lines).scroll((app.chat_scroll, 0)).block(
         Block::default()
             .title(format!(
@@ -601,12 +868,11 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         (
             app.chat_input.as_str(),
             app.chat_cursor,
-            " Prompt (Enter: Send | /tricks | /trick | /models-dir | /model | /new) ",
+            " Prompt (Enter: Send | /help | /tricks | /models-dir | /model | /new) ",
             pane_border_style(app.focus == FocusPane::Center, cfg),
         )
     };
 
-    // Horizontal scrolling window for the prompt box
     let inner_w = chunks[1].width.saturating_sub(2).max(1) as usize;
     let total_chars = full_text.chars().count();
     let max_visible = inner_w;
@@ -652,7 +918,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
 fn parse_markdown_line(line: &str, heading_color: Color) -> Vec<Span<'static>> {
     let trimmed = line.trim_start();
 
-    // Headings (#, ##, ###)
     if trimmed.starts_with('#') {
         return vec![Span::styled(
             trimmed.trim_start_matches('#').trim().to_string(),
@@ -662,7 +927,6 @@ fn parse_markdown_line(line: &str, heading_color: Color) -> Vec<Span<'static>> {
         )];
     }
 
-    // Inline **bold** parsing
     let mut spans = Vec::new();
     let mut bold = false;
     for part in line.split("**") {
@@ -749,20 +1013,9 @@ fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
     }
 }
 
-fn draw_system(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_system(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
     let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
-
-    let inner = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Length(2),
-            Constraint::Length(2),
-            Constraint::Min(0),
-        ])
-        .split(area);
 
     let block = Block::default()
         .title(" System ")
@@ -770,55 +1023,110 @@ fn draw_system(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
         .border_style(pane_border_style(app.focus == FocusPane::System, cfg));
     f.render_widget(block, area);
 
-    let cpu_ratio = (app.stats.cpu_pct / 100.0).clamp(0.0, 1.0) as f64;
-    f.render_widget(
-        Gauge::default()
-            .label(format!("CPU {:.1}%", app.stats.cpu_pct))
-            .ratio(cpu_ratio)
-            .gauge_style(Style::default().fg(accent)),
-        inner[0],
+    let inner = Rect::new(
+        area.x.saturating_add(1),
+        area.y.saturating_add(1),
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
     );
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
 
+    let cpu_ratio = (app.stats.cpu_pct / 100.0).clamp(0.0, 1.0) as f64;
     let ram_ratio = if app.stats.ram_total_gb > 0.0 {
         (app.stats.ram_used_gb / app.stats.ram_total_gb).clamp(0.0, 1.0) as f64
     } else {
         0.0
     };
-    f.render_widget(
-        Gauge::default()
-            .label(format!(
-                "RAM {:.1}/{:.1}G",
-                app.stats.ram_used_gb, app.stats.ram_total_gb
-            ))
-            .ratio(ram_ratio)
-            .gauge_style(Style::default().fg(Color::Yellow)),
-        inner[1],
-    );
-
     let vram_ratio = if app.stats.vram_total_mb > 0 {
         (app.stats.vram_used_mb as f64 / app.stats.vram_total_mb as f64).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    f.render_widget(
-        Gauge::default()
-            .label(format!(
-                "VRAM {}/{}M",
-                app.stats.vram_used_mb, app.stats.vram_total_mb
-            ))
-            .ratio(vram_ratio)
-            .gauge_style(Style::default().fg(focus_color)),
-        inner[2],
-    );
 
-    if inner[3].height > 0 {
-        f.render_widget(
-            Paragraph::new(format!(
-                "Layers: {} | Cap: {}G",
-                app.gpu_layers, app.ram_limit_gb
-            )),
-            inner[3],
-        );
+    let total_rows = 5u16;
+    let max_scroll = total_rows.saturating_sub(inner.height);
+    if app.system_scroll > max_scroll {
+        app.system_scroll = max_scroll;
+    }
+
+    let mut row_y = inner.y;
+    let end_y = inner.y + inner.height;
+    let start = app.system_scroll;
+
+    let items: Vec<(u16, &str)> = vec![
+        (0, "host"),
+        (1, "cpu"),
+        (2, "ram"),
+        (3, "vram"),
+        (4, "budget"),
+    ];
+
+    for (idx, kind) in items {
+        if idx < start || row_y >= end_y {
+            continue;
+        }
+        let r = Rect::new(inner.x, row_y, inner.width, 1);
+        match kind {
+            "host" => {
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("Host: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(
+                            app.host_name.clone(),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])),
+                    r,
+                );
+            }
+            "cpu" => {
+                f.render_widget(
+                    Gauge::default()
+                        .label(format!("CPU {:.1}%", app.stats.cpu_pct))
+                        .ratio(cpu_ratio)
+                        .gauge_style(Style::default().fg(accent)),
+                    r,
+                );
+            }
+            "ram" => {
+                f.render_widget(
+                    Gauge::default()
+                        .label(format!(
+                            "RAM {:.1}/{:.1}G",
+                            app.stats.ram_used_gb, app.stats.ram_total_gb
+                        ))
+                        .ratio(ram_ratio)
+                        .gauge_style(Style::default().fg(Color::Yellow)),
+                    r,
+                );
+            }
+            "vram" => {
+                f.render_widget(
+                    Gauge::default()
+                        .label(format!(
+                            "VRAM {}/{}M",
+                            app.stats.vram_used_mb, app.stats.vram_total_mb
+                        ))
+                        .ratio(vram_ratio)
+                        .gauge_style(Style::default().fg(focus_color)),
+                    r,
+                );
+            }
+            _ => {
+                f.render_widget(
+                    Paragraph::new(format!(
+                        "Layers: {} | Cap: {}G",
+                        app.gpu_layers, app.ram_limit_gb
+                    )),
+                    r,
+                );
+            }
+        }
+        row_y += 1;
     }
 }
 
@@ -826,7 +1134,7 @@ fn draw_status_bar(f: &mut Frame, cfg: &UiConfig, area: Rect) {
     let fg = UiConfig::parse_color(&cfg.status_bar_fg, Color::Black);
     let bg = UiConfig::parse_color(&cfg.status_bar_bg, Color::Cyan);
     let bar = Paragraph::new(
-        " Tab: Pane | Ctrl+E: Fold | Ctrl+N: New | Ctrl+D: Close | Ctrl+W: Term | Ctrl+P: Models Dir | Ctrl+U: Reload | Ctrl+Q: Quit ",
+        " Tab: Pane | F1/C+K: Help | Ctrl+B/G: Fold L/R | Ctrl+E: Fold Chat | Ctrl+N: New | Ctrl+Q: Quit ",
     )
     .style(Style::default().fg(fg).bg(bg));
     f.render_widget(bar, area);

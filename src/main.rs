@@ -50,17 +50,15 @@ fn main() -> io::Result<()> {
                     MouseEventKind::Down(MouseButton::Left) => {
                         app.handle_click(mouse.column, mouse.row);
                     }
-                    MouseEventKind::ScrollUp => app.scroll_up(3),
-                    MouseEventKind::ScrollDown => app.scroll_down(3),
+                    MouseEventKind::ScrollUp => app.scroll_pane_at(mouse.column, mouse.row, -3),
+                    MouseEventKind::ScrollDown => app.scroll_pane_at(mouse.column, mouse.row, 3),
                     _ => {}
                 },
                 Event::Key(key) => {
-                    // Prevent double keystrokes on Windows (ignore Release/Repeat events)
                     if key.kind != KeyEventKind::Press {
                         continue;
                     }
 
-                    // Handle inline session rename mode
                     if app.renaming_session {
                         match key.code {
                             KeyCode::Enter => app.finish_rename(),
@@ -68,13 +66,17 @@ fn main() -> io::Result<()> {
                             KeyCode::Backspace => {
                                 app.rename_buffer.pop();
                             }
-                            KeyCode::Char(c) => app.rename_buffer.push(c),
+                            KeyCode::Char(c)
+                                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+                            {
+                                app.rename_buffer.push(c);
+                            }
                             _ => {}
                         }
                         continue;
                     }
 
-                    // Handle inline models_dir path input mode
                     if app.editing_models_dir {
                         match key.code {
                             KeyCode::Enter => app.finish_edit_models_dir(),
@@ -82,7 +84,12 @@ fn main() -> io::Result<()> {
                             KeyCode::Backspace => {
                                 app.models_dir_buffer.pop();
                             }
-                            KeyCode::Char(c) => app.models_dir_buffer.push(c),
+                            KeyCode::Char(c)
+                                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+                            {
+                                app.models_dir_buffer.push(c);
+                            }
                             _ => {}
                         }
                         continue;
@@ -92,6 +99,18 @@ fn main() -> io::Result<()> {
                         match key.code {
                             KeyCode::Char('q') => {
                                 app.should_quit = true;
+                                continue;
+                            }
+                            KeyCode::Char('k') => {
+                                app.toggle_help_tab();
+                                continue;
+                            }
+                            KeyCode::Char('b') => {
+                                app.toggle_left_panel();
+                                continue;
+                            }
+                            KeyCode::Char('g') => {
+                                app.toggle_right_panel();
                                 continue;
                             }
                             KeyCode::Char('e') => {
@@ -142,6 +161,10 @@ fn main() -> io::Result<()> {
                         }
                     }
 
+                    if key.code == KeyCode::F(1) {
+                        app.toggle_help_tab();
+                        continue;
+                    }
                     if key.code == KeyCode::F(2) {
                         app.start_rename();
                         continue;
@@ -181,17 +204,25 @@ fn main() -> io::Result<()> {
                                     {
                                         if pos > 0 {
                                             app.selected_session = vis[pos - 1];
+                                            if pos - 1 < app.sessions_scroll {
+                                                app.sessions_scroll = pos - 1;
+                                            }
                                             app.auto_scroll = true;
                                         }
                                     }
                                 }
                                 KeyCode::Down => {
                                     let vis = app.visible_session_indices();
+                                    let vis_h =
+                                        app.rects.sessions.height.saturating_sub(2) as usize;
                                     if let Some(pos) =
                                         vis.iter().position(|&i| i == app.selected_session)
                                     {
                                         if pos + 1 < vis.len() {
                                             app.selected_session = vis[pos + 1];
+                                            if vis_h > 0 && pos + 1 >= app.sessions_scroll + vis_h {
+                                                app.sessions_scroll = (pos + 1) + 1 - vis_h;
+                                            }
                                             app.auto_scroll = true;
                                         }
                                     }
@@ -200,14 +231,34 @@ fn main() -> io::Result<()> {
                             },
                             FocusPane::Dir => match key.code {
                                 KeyCode::Up => {
-                                    app.selected_dir_idx = app.selected_dir_idx.saturating_sub(1);
-                                }
-                                KeyCode::Down => {
-                                    if app.selected_dir_idx + 1 < app.dir_entries.len() {
-                                        app.selected_dir_idx += 1;
+                                    if app.dir_tab == app::DirTab::Help {
+                                        app.help_scroll = app.help_scroll.saturating_sub(1);
+                                    } else {
+                                        app.selected_dir_idx =
+                                            app.selected_dir_idx.saturating_sub(1);
+                                        if app.selected_dir_idx < app.dir_scroll {
+                                            app.dir_scroll = app.selected_dir_idx;
+                                        }
                                     }
                                 }
-                                KeyCode::Enter => app.activate_dir_entry(app.selected_dir_idx),
+                                KeyCode::Down => {
+                                    if app.dir_tab == app::DirTab::Help {
+                                        app.help_scroll = app.help_scroll.saturating_add(1);
+                                    } else {
+                                        let vis_h = app.rects.dir.height.saturating_sub(2) as usize;
+                                        if app.selected_dir_idx + 1 < app.dir_entries.len() {
+                                            app.selected_dir_idx += 1;
+                                            if vis_h > 0
+                                                && app.selected_dir_idx >= app.dir_scroll + vis_h
+                                            {
+                                                app.dir_scroll = app.selected_dir_idx + 1 - vis_h;
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Enter if app.dir_tab == app::DirTab::Files => {
+                                    app.activate_dir_entry(app.selected_dir_idx);
+                                }
                                 _ => {}
                             },
                             FocusPane::Terminal => {
@@ -216,6 +267,12 @@ fn main() -> io::Result<()> {
                                     KeyCode::Enter => term.run_input(),
                                     KeyCode::Backspace => {
                                         term.input.pop();
+                                    }
+                                    KeyCode::PageUp => {
+                                        term.scroll = term.scroll.saturating_add(5);
+                                    }
+                                    KeyCode::PageDown => {
+                                        term.scroll = term.scroll.saturating_sub(5);
                                     }
                                     KeyCode::Char(c) => term.input.push(c),
                                     _ => {}

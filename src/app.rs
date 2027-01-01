@@ -31,6 +31,12 @@ pub enum CenterTab {
     Editor,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum DirTab {
+    Files,
+    Help,
+}
+
 pub struct LlmResponse {
     pub session_id: String,
     pub reply: String,
@@ -121,6 +127,7 @@ impl MiniTerminal {
             }
             Err(e) => self.output.push(format!("error: {e}")),
         }
+        self.scroll = 0;
     }
 }
 
@@ -128,6 +135,8 @@ impl MiniTerminal {
 pub struct UiRects {
     pub sessions: Rect,
     pub dir: Rect,
+    pub dir_tab_1: Rect,
+    pub dir_tab_2: Rect,
     pub center_tabs: Rect,
     pub center_tab_1: Rect,
     pub center_tab_2: Rect,
@@ -140,14 +149,22 @@ pub struct UiRects {
     pub term_new_btn: Rect,
     pub term_next_btn: Rect,
     pub term_close_btn: Rect,
+    pub left_toggle_btn: Rect,
+    pub right_toggle_btn: Rect,
 }
 
 pub struct App {
     pub config: UiConfig,
     pub focus: FocusPane,
     pub center_tab: CenterTab,
+    pub dir_tab: DirTab,
+    pub help_scroll: u16,
+    pub host_name: String,
+    pub left_collapsed: bool,
+    pub right_collapsed: bool,
     pub sessions: Vec<Session>,
     pub selected_session: usize,
+    pub sessions_scroll: usize,
     pub show_history: bool,
     pub renaming_session: bool,
     pub rename_buffer: String,
@@ -159,9 +176,9 @@ pub struct App {
     pub chat_cursor: usize,
     pub chat_input_scroll: usize,
     pub collapsed_messages: HashSet<(String, usize)>,
-    /// (screen_row_y, message_index) for each rendered message header in chat
     pub chat_header_rows: Vec<(u16, usize)>,
     pub models: Vec<LocalModel>,
+    pub models_scroll: usize,
     pub tricks: Vec<Trick>,
     pub ollama_online: bool,
     pub spinner_tick: usize,
@@ -169,9 +186,12 @@ pub struct App {
     pub current_dir: PathBuf,
     pub dir_entries: Vec<(String, bool)>,
     pub selected_dir_idx: usize,
+    pub dir_scroll: usize,
     pub ram_limit_gb: u32,
     pub gpu_layers: i32,
     pub stats: SysStats,
+    pub system_scroll: u16,
+    pub status_scroll: u16,
     pub editor: SimpleEditor,
     pub terminals: Vec<MiniTerminal>,
     pub active_terminal: usize,
@@ -193,8 +213,14 @@ impl App {
             config,
             focus: FocusPane::Center,
             center_tab: CenterTab::LlmTerminal,
+            dir_tab: DirTab::Files,
+            help_scroll: 0,
+            host_name: sysinfo::System::host_name().unwrap_or_else(|| "localhost".into()),
+            left_collapsed: false,
+            right_collapsed: false,
             sessions: load_sessions(),
             selected_session: 0,
+            sessions_scroll: 0,
             show_history: true,
             renaming_session: false,
             rename_buffer: String::new(),
@@ -208,6 +234,7 @@ impl App {
             collapsed_messages: HashSet::new(),
             chat_header_rows: Vec::new(),
             models,
+            models_scroll: 0,
             tricks,
             ollama_online: false,
             spinner_tick: 0,
@@ -215,9 +242,12 @@ impl App {
             current_dir: start_dir,
             dir_entries: Vec::new(),
             selected_dir_idx: 0,
+            dir_scroll: 0,
             ram_limit_gb,
             gpu_layers,
             stats: SysStats::default(),
+            system_scroll: 0,
+            status_scroll: 0,
             editor: SimpleEditor::default(),
             terminals: vec![first_term],
             active_terminal: 0,
@@ -227,6 +257,163 @@ impl App {
         app.refresh_dir();
         app.check_ollama_status();
         app
+    }
+
+    pub fn toggle_help_tab(&mut self) {
+        self.left_collapsed = false;
+        self.dir_tab = match self.dir_tab {
+            DirTab::Files => DirTab::Help,
+            DirTab::Help => DirTab::Files,
+        };
+        self.focus = FocusPane::Dir;
+    }
+
+    pub fn load_or_create_help_md(&self) -> String {
+        let path = data_root().join("help.md");
+        if let Ok(existing) = fs::read_to_string(&path) {
+            if !existing.trim().is_empty() {
+                return existing;
+            }
+        }
+
+        let content = r#"# ai-dealer Help & Reference
+
+## Keyboard Shortcuts
+- **Tab** — Cycle focus across panes
+- **F1 / Ctrl+K** — Toggle **Help** tab in the Directory pane
+- **Ctrl+B** — Collapse / expand **Left** panel
+- **Ctrl+G** — Collapse / expand **Right** panel
+- **Ctrl+E** — Collapse / expand all chat messages
+- **Ctrl+N** — New isolated session
+- **Ctrl+R / F2** — Rename current session
+- **Ctrl+D** — Close & delete current session
+- **Ctrl+L** — Clear current session chat
+- **Ctrl+H** — Toggle archived session history
+- **Ctrl+T** — New mini terminal tab
+- **Ctrl+]** — Switch to next mini terminal
+- **Ctrl+W** — Close active mini terminal
+- **Ctrl+P** — Edit `models_dir` path inline
+- **Ctrl+U** — Reload `ui_config.json` & Tricks
+- **Ctrl+Q** — Quit `ai-dealer`
+
+## Slash Commands (LLM Terminal)
+- `/help` — Show this documentation (stored in `help.md`)
+- `/new [title]` — Create a new isolated session
+- `/rename <title>` — Rename the current session
+- `/close` — Close & delete the current session
+- `/clear` — Clear chat history in the current session
+- `/model <name>` — Switch the active model for this session
+- `/models-dir <path>` — Set & save custom `*.gguf` models folder
+- `/tricks` — List all House (`predefined`) and Custom (`user-defined`) Tricks
+- `/trick <name> [task]` — Run a Trick workflow as a system prompt
+- `/new-trick <name>` — Create a custom Trick `.md` template
+
+## Mouse Controls
+- Click **`◀` / `▶`** on the full-height divider rails to collapse/expand sidebars.
+- Click **`[▼]` / `[▶]`** message headers to fold/unfold individual replies.
+- Click **`Dir`** / **`Help`** tabs in the Directory pane to switch views.
+- Hover over any pane and scroll the **mouse wheel** to scroll that pane independently.
+"#;
+
+        let _ = fs::write(&path, content);
+        content.to_string()
+    }
+
+    pub fn session_name_exists(&self, name: &str, exclude_idx: Option<usize>) -> bool {
+        let target = name.trim().to_lowercase();
+        self.sessions
+            .iter()
+            .enumerate()
+            .any(|(i, s)| Some(i) != exclude_idx && s.title.trim().to_lowercase() == target)
+    }
+
+    pub fn next_unique_session_title(&self) -> String {
+        let mut n = 1usize;
+        loop {
+            let candidate = format!("Session {n}");
+            if !self.session_name_exists(&candidate, None) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    pub fn toggle_left_panel(&mut self) {
+        self.left_collapsed = !self.left_collapsed;
+    }
+
+    pub fn toggle_right_panel(&mut self) {
+        self.right_collapsed = !self.right_collapsed;
+    }
+
+    pub fn scroll_pane_at(&mut self, col: u16, row: u16, delta: i32) {
+        let in_rect =
+            |r: Rect| col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
+
+        if !self.left_collapsed && in_rect(self.rects.sessions) {
+            let max_idx = self.visible_session_indices().len().saturating_sub(1);
+            if delta < 0 {
+                self.sessions_scroll = self
+                    .sessions_scroll
+                    .saturating_sub(delta.unsigned_abs() as usize);
+            } else {
+                self.sessions_scroll = (self.sessions_scroll + delta as usize).min(max_idx);
+            }
+        } else if !self.left_collapsed && in_rect(self.rects.dir) {
+            if self.dir_tab == DirTab::Help {
+                if delta < 0 {
+                    self.help_scroll = self.help_scroll.saturating_sub(delta.unsigned_abs() as u16);
+                } else {
+                    self.help_scroll = self.help_scroll.saturating_add(delta as u16);
+                }
+            } else {
+                let max_idx = self.dir_entries.len().saturating_sub(1);
+                if delta < 0 {
+                    self.dir_scroll = self
+                        .dir_scroll
+                        .saturating_sub(delta.unsigned_abs() as usize);
+                } else {
+                    self.dir_scroll = (self.dir_scroll + delta as usize).min(max_idx);
+                }
+            }
+        } else if !self.left_collapsed && in_rect(self.rects.terminal) {
+            if let Some(term) = self.terminals.get_mut(self.active_terminal) {
+                if delta < 0 {
+                    term.scroll = term.scroll.saturating_add(delta.unsigned_abs() as u16);
+                } else {
+                    term.scroll = term.scroll.saturating_sub(delta as u16);
+                }
+            }
+        } else if !self.right_collapsed && in_rect(self.rects.system) {
+            if delta < 0 {
+                self.system_scroll = self
+                    .system_scroll
+                    .saturating_sub(delta.unsigned_abs() as u16);
+            } else {
+                self.system_scroll = self.system_scroll.saturating_add(delta as u16);
+            }
+        } else if !self.right_collapsed && in_rect(self.rects.models) {
+            let max_idx = self.models.len();
+            if delta < 0 {
+                self.models_scroll = self
+                    .models_scroll
+                    .saturating_sub(delta.unsigned_abs() as usize);
+            } else {
+                self.models_scroll = (self.models_scroll + delta as usize).min(max_idx);
+            }
+        } else if !self.right_collapsed && in_rect(self.rects.status) {
+            if delta < 0 {
+                self.status_scroll = self
+                    .status_scroll
+                    .saturating_sub(delta.unsigned_abs() as u16);
+            } else {
+                self.status_scroll = self.status_scroll.saturating_add(delta as u16);
+            }
+        } else if delta < 0 {
+            self.scroll_up(delta.unsigned_abs() as u16);
+        } else {
+            self.scroll_down(delta as u16);
+        }
     }
 
     pub fn is_message_collapsed(&self, msg_idx: usize) -> bool {
@@ -361,12 +548,19 @@ impl App {
         let new_title = self.rename_buffer.trim().to_string();
         self.renaming_session = false;
         self.rename_buffer.clear();
-        if !new_title.is_empty() {
+        if new_title.is_empty() {
+            return;
+        }
+        if self.session_name_exists(&new_title, Some(self.selected_session)) {
             if let Some(session) = self.sessions.get_mut(self.selected_session) {
-                session.title = new_title.clone();
-                session.last_status = format!("Renamed to '{new_title}'");
-                save_session(session);
+                session.last_status = format!("Cannot rename: '{new_title}' already exists.");
             }
+            return;
+        }
+        if let Some(session) = self.sessions.get_mut(self.selected_session) {
+            session.title = new_title.clone();
+            session.last_status = format!("Renamed to '{new_title}'");
+            save_session(session);
         }
     }
 
@@ -408,6 +602,7 @@ impl App {
 
         let resolved = self.config.resolved_models_dir();
         self.models = scan_models(&self.config.ollama_url, &resolved);
+        self.models_scroll = 0;
 
         let msg = if resolved.is_dir() {
             format!(
@@ -579,6 +774,7 @@ impl App {
         }
         self.dir_entries = entries;
         self.selected_dir_idx = 0;
+        self.dir_scroll = 0;
     }
 
     pub fn activate_dir_entry(&mut self, idx: usize) {
@@ -628,20 +824,46 @@ impl App {
                 self.auto_scroll = true;
             }
         }
+        self.sessions_scroll = 0;
     }
 
     pub fn new_session(&mut self, custom_title: Option<&str>) {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let count = self.sessions.iter().filter(|s| s.active).count() + 1;
-        let title = match custom_title {
-            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-            _ => format!("Session {count}"),
+        if self.sessions.len() >= self.config.max_sessions {
+            if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                session.last_status = format!(
+                    "Max sessions reached ({}). Delete one or raise max_sessions in ui_config.json.",
+                    self.config.max_sessions
+                );
+            }
+            return;
+        }
+
+        let title = match custom_title.map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            Some(t) => {
+                if self.session_name_exists(t, None) {
+                    if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                        session.last_status = format!("Session '{t}' already exists.");
+                    }
+                    return;
+                }
+                t.to_string()
+            }
+            None => self.next_unique_session_title(),
         };
+
+        let mut ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+
+        let mut id = format!("active-{ts}");
+        while self.sessions.iter().any(|s| s.id == id) {
+            ts += 1;
+            id = format!("active-{ts}");
+        }
+
         let session = Session {
-            id: format!("active-{ts}"),
+            id,
             title,
             active: true,
             model: default_model(),
@@ -655,6 +877,7 @@ impl App {
         save_session(&session);
         self.sessions.insert(0, session);
         self.selected_session = 0;
+        self.sessions_scroll = 0;
         self.chat_scroll = 0;
         self.auto_scroll = true;
         self.center_tab = CenterTab::LlmTerminal;
@@ -689,49 +912,86 @@ impl App {
         let in_rect =
             |r: Rect| col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
 
-        if in_rect(self.rects.term_new_btn) {
-            self.new_terminal();
-        } else if in_rect(self.rects.term_next_btn) {
-            self.next_terminal();
-        } else if in_rect(self.rects.term_close_btn) {
-            self.close_terminal();
-        } else if in_rect(self.rects.center_tab_1) {
+        if in_rect(self.rects.left_toggle_btn) {
+            self.toggle_left_panel();
+            return;
+        }
+        if in_rect(self.rects.right_toggle_btn) {
+            self.toggle_right_panel();
+            return;
+        }
+
+        if !self.left_collapsed {
+            if in_rect(self.rects.term_new_btn) {
+                self.new_terminal();
+                return;
+            } else if in_rect(self.rects.term_next_btn) {
+                self.next_terminal();
+                return;
+            } else if in_rect(self.rects.term_close_btn) {
+                self.close_terminal();
+                return;
+            } else if in_rect(self.rects.sessions) {
+                self.focus = FocusPane::Sessions;
+                if row > self.rects.sessions.y {
+                    let clicked_row =
+                        self.sessions_scroll + (row - self.rects.sessions.y - 1) as usize;
+                    let vis = self.visible_session_indices();
+                    if let Some(&idx) = vis.get(clicked_row) {
+                        self.selected_session = idx;
+                        self.auto_scroll = true;
+                    }
+                }
+                return;
+            } else if in_rect(self.rects.dir_tab_1) {
+                self.dir_tab = DirTab::Files;
+                self.focus = FocusPane::Dir;
+                return;
+            } else if in_rect(self.rects.dir_tab_2) {
+                self.dir_tab = DirTab::Help;
+                self.focus = FocusPane::Dir;
+                return;
+            } else if in_rect(self.rects.dir) {
+                self.focus = FocusPane::Dir;
+                if self.dir_tab == DirTab::Files && row > self.rects.dir.y + 1 {
+                    let clicked_row = self.dir_scroll + (row - self.rects.dir.y - 2) as usize;
+                    if clicked_row < self.dir_entries.len() {
+                        self.selected_dir_idx = clicked_row;
+                        self.activate_dir_entry(clicked_row);
+                    }
+                }
+                return;
+            } else if in_rect(self.rects.terminal) {
+                self.focus = FocusPane::Terminal;
+                return;
+            }
+        }
+
+        if !self.right_collapsed {
+            if in_rect(self.rects.models) {
+                self.focus = FocusPane::Models;
+                if row > self.rects.models.y + 1 {
+                    let clicked = (row - self.rects.models.y - 2) as usize;
+                    let model_idx = self.models_scroll + clicked;
+                    if let Some(m) = self.models.get(model_idx).map(|m| m.name.clone()) {
+                        self.set_session_model(&m);
+                    }
+                }
+                return;
+            } else if in_rect(self.rects.system) {
+                self.focus = FocusPane::System;
+                return;
+            } else if in_rect(self.rects.status) {
+                return;
+            }
+        }
+
+        if in_rect(self.rects.center_tab_1) {
             self.center_tab = CenterTab::LlmTerminal;
             self.focus = FocusPane::Center;
         } else if in_rect(self.rects.center_tab_2) {
             self.center_tab = CenterTab::Editor;
             self.focus = FocusPane::Center;
-        } else if in_rect(self.rects.sessions) {
-            self.focus = FocusPane::Sessions;
-            if row > self.rects.sessions.y {
-                let clicked_row = (row - self.rects.sessions.y - 1) as usize;
-                let vis = self.visible_session_indices();
-                if let Some(&idx) = vis.get(clicked_row) {
-                    self.selected_session = idx;
-                    self.auto_scroll = true;
-                }
-            }
-        } else if in_rect(self.rects.dir) {
-            self.focus = FocusPane::Dir;
-            if row > self.rects.dir.y {
-                let clicked_row = (row - self.rects.dir.y - 1) as usize;
-                if clicked_row < self.dir_entries.len() {
-                    self.selected_dir_idx = clicked_row;
-                    self.activate_dir_entry(clicked_row);
-                }
-            }
-        } else if in_rect(self.rects.models) {
-            self.focus = FocusPane::Models;
-            if row > self.rects.models.y + 1 {
-                let idx = (row - self.rects.models.y - 2) as usize;
-                if let Some(m) = self.models.get(idx).map(|m| m.name.clone()) {
-                    self.set_session_model(&m);
-                }
-            }
-        } else if in_rect(self.rects.system) {
-            self.focus = FocusPane::System;
-        } else if in_rect(self.rects.terminal) {
-            self.focus = FocusPane::Terminal;
         } else if in_rect(self.rects.center_body) {
             self.focus = FocusPane::Center;
             if self.center_tab == CenterTab::LlmTerminal {
@@ -754,6 +1014,18 @@ impl App {
         self.chat_input_scroll = 0;
         self.auto_scroll = true;
 
+        if prompt == "/help" {
+            let docs = self.load_or_create_help_md();
+            if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                session.messages.push(ChatMessage {
+                    role: "system".into(),
+                    content: docs,
+                });
+                session.last_status = "Loaded help.md".into();
+                save_session(session);
+            }
+            return;
+        }
         if prompt == "/clear" {
             self.clear_chat();
             return;
@@ -818,7 +1090,12 @@ impl App {
         if let Some(rest) = prompt.strip_prefix("/rename ") {
             let new_title = rest.trim().to_string();
             if !new_title.is_empty() {
-                if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                if self.session_name_exists(&new_title, Some(self.selected_session)) {
+                    if let Some(session) = self.sessions.get_mut(self.selected_session) {
+                        session.last_status =
+                            format!("Cannot rename: '{new_title}' already exists.");
+                    }
+                } else if let Some(session) = self.sessions.get_mut(self.selected_session) {
                     session.title = new_title.clone();
                     session.last_status = format!("Renamed to '{new_title}'");
                     save_session(session);
@@ -831,7 +1108,6 @@ impl App {
             return;
         }
 
-        // /trick <trick-name> [optional task]
         let (trick_prompt, active_trick_body) = if let Some(rest) = prompt.strip_prefix("/trick ") {
             let mut parts = rest.trim().splitn(2, char::is_whitespace);
             let trick_name = parts.next().unwrap_or("").trim();
