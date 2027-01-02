@@ -36,6 +36,41 @@ fn main() -> io::Result<()> {
 
     while !app.should_quit {
         app.poll_llm();
+        app.poll_editor_chat();
+
+        if app.pending_external_editor {
+            app.pending_external_editor = false;
+            if let Some(fpath) = app.opened_file.clone() {
+                let editor_cmd = app.config.editor_cmd.clone();
+                let _ = disable_raw_mode();
+                let _ = execute!(
+                    terminal.backend_mut(),
+                    LeaveAlternateScreen,
+                    DisableMouseCapture
+                );
+                let _ = terminal.show_cursor();
+
+                let status = std::process::Command::new(&editor_cmd).arg(&fpath).status();
+
+                let _ = enable_raw_mode();
+                let _ = execute!(
+                    terminal.backend_mut(),
+                    EnterAlternateScreen,
+                    EnableMouseCapture
+                );
+                let _ = terminal.clear();
+
+                if status.map(|s| s.success()).unwrap_or(false) {
+                    app.open_file_in_editor(fpath);
+                } else {
+                    app.editor_chat_messages.push(sessions::ChatMessage {
+                        role: "system".into(),
+                        content: format!("Could not launch '{editor_cmd}'. Using built-in editor."),
+                    });
+                    app.editor_chat_auto_scroll = true;
+                }
+            }
+        }
 
         if last_poll.elapsed() >= Duration::from_millis(1000) {
             let ssh_target = app
@@ -69,6 +104,27 @@ fn main() -> io::Result<()> {
                 },
                 Event::Key(key) => {
                     if key.kind != KeyEventKind::Press {
+                        continue;
+                    }
+
+                    if app.picker.open {
+                        match key.code {
+                            KeyCode::Esc => app.picker.open = false,
+                            KeyCode::Up => {
+                                app.picker.selected = app.picker.selected.saturating_sub(1);
+                                if app.picker.selected < app.picker.scroll {
+                                    app.picker.scroll = app.picker.selected;
+                                }
+                            }
+                            KeyCode::Down => {
+                                if app.picker.selected + 1 < app.picker.entries.len() {
+                                    app.picker.selected += 1;
+                                }
+                            }
+                            KeyCode::Enter => app.picker_enter(),
+                            KeyCode::Char('f') | KeyCode::Char(' ') => app.picker_select_folder(),
+                            _ => {}
+                        }
                         continue;
                     }
 
@@ -114,8 +170,8 @@ fn main() -> io::Result<()> {
                                 app.should_quit = true;
                                 continue;
                             }
-                            KeyCode::Char('k') => {
-                                app.toggle_help_tab();
+                            KeyCode::Char('o') => {
+                                app.open_picker();
                                 continue;
                             }
                             KeyCode::Char('b') => {
@@ -174,10 +230,6 @@ fn main() -> io::Result<()> {
                         }
                     }
 
-                    if key.code == KeyCode::F(1) {
-                        app.toggle_help_tab();
-                        continue;
-                    }
                     if key.code == KeyCode::F(2) {
                         app.start_rename();
                         continue;
@@ -185,25 +237,34 @@ fn main() -> io::Result<()> {
 
                     match key.code {
                         KeyCode::Tab => {
-                            app.focus = match app.focus {
-                                FocusPane::Sessions => FocusPane::Dir,
-                                FocusPane::Dir => FocusPane::Center,
-                                FocusPane::Center => FocusPane::System,
-                                FocusPane::System => FocusPane::Models,
-                                FocusPane::Models => FocusPane::Terminal,
-                                FocusPane::Terminal => FocusPane::Sessions,
+                            app.focus = match (app.center_tab, app.focus) {
+                                (CenterTab::LlmTerminal, FocusPane::Sessions) => FocusPane::Center,
+                                (CenterTab::LlmTerminal, FocusPane::Center) => FocusPane::System,
+                                (CenterTab::LlmTerminal, FocusPane::System) => FocusPane::Models,
+                                (CenterTab::LlmTerminal, FocusPane::Models) => FocusPane::Terminal,
+                                (CenterTab::LlmTerminal, _) => FocusPane::Sessions,
+
+                                (CenterTab::Editor, FocusPane::Sessions) => FocusPane::Dir,
+                                (CenterTab::Editor, FocusPane::Dir) => FocusPane::Center,
+                                (CenterTab::Editor, FocusPane::Center) => FocusPane::System,
+                                (CenterTab::Editor, FocusPane::System) => FocusPane::Models,
+                                (CenterTab::Editor, FocusPane::Models) => FocusPane::EditorChat,
+                                (CenterTab::Editor, FocusPane::EditorChat) => FocusPane::Terminal,
+                                (CenterTab::Editor, FocusPane::Terminal) => FocusPane::Sessions,
                             };
                         }
                         KeyCode::Char('1')
                             if app.focus != FocusPane::Center
-                                && app.focus != FocusPane::Terminal =>
+                                && app.focus != FocusPane::Terminal
+                                && app.focus != FocusPane::EditorChat =>
                         {
                             app.center_tab = CenterTab::LlmTerminal;
                             app.focus = FocusPane::Center;
                         }
                         KeyCode::Char('2')
                             if app.focus != FocusPane::Center
-                                && app.focus != FocusPane::Terminal =>
+                                && app.focus != FocusPane::Terminal
+                                && app.focus != FocusPane::EditorChat =>
                         {
                             app.center_tab = CenterTab::Editor;
                             app.focus = FocusPane::Center;
@@ -246,34 +307,46 @@ fn main() -> io::Result<()> {
                             },
                             FocusPane::Dir => match key.code {
                                 KeyCode::Up => {
-                                    if app.dir_tab == app::DirTab::Help {
-                                        app.help_scroll = app.help_scroll.saturating_sub(1);
-                                    } else {
-                                        app.selected_dir_idx =
-                                            app.selected_dir_idx.saturating_sub(1);
-                                        if app.selected_dir_idx < app.dir_scroll {
-                                            app.dir_scroll = app.selected_dir_idx;
-                                        }
+                                    app.selected_dir_idx = app.selected_dir_idx.saturating_sub(1);
+                                    if app.selected_dir_idx < app.dir_scroll {
+                                        app.dir_scroll = app.selected_dir_idx;
                                     }
                                 }
                                 KeyCode::Down => {
-                                    if app.dir_tab == app::DirTab::Help {
-                                        app.help_scroll = app.help_scroll.saturating_add(1);
-                                    } else {
-                                        let vis_h = app.rects.dir.height.saturating_sub(2) as usize;
-                                        if app.selected_dir_idx + 1 < app.dir_entries.len() {
-                                            app.selected_dir_idx += 1;
-                                            if vis_h > 0
-                                                && app.selected_dir_idx >= app.dir_scroll + vis_h
-                                            {
-                                                app.dir_scroll = app.selected_dir_idx + 1 - vis_h;
-                                            }
+                                    let vis_h = app.rects.dir.height.saturating_sub(2) as usize;
+                                    if app.selected_dir_idx + 1 < app.dir_entries.len() {
+                                        app.selected_dir_idx += 1;
+                                        if vis_h > 0
+                                            && app.selected_dir_idx >= app.dir_scroll + vis_h
+                                        {
+                                            app.dir_scroll = app.selected_dir_idx + 1 - vis_h;
                                         }
                                     }
                                 }
-                                KeyCode::Enter if app.dir_tab == app::DirTab::Files => {
+                                KeyCode::Enter => {
                                     app.activate_dir_entry(app.selected_dir_idx);
                                 }
+                                _ => {}
+                            },
+                            FocusPane::EditorChat => match key.code {
+                                KeyCode::Enter => app.submit_editor_chat(),
+                                KeyCode::Backspace => app.editor_chat_input_backspace(),
+                                KeyCode::Delete => app.editor_chat_input_delete(),
+                                KeyCode::Left => app.editor_chat_cursor_left(),
+                                KeyCode::Right => app.editor_chat_cursor_right(),
+                                KeyCode::Home => app.editor_chat_cursor_home(),
+                                KeyCode::End => app.editor_chat_cursor_end(),
+                                KeyCode::Up => {
+                                    app.editor_chat_auto_scroll = false;
+                                    app.editor_chat_scroll =
+                                        app.editor_chat_scroll.saturating_sub(2);
+                                }
+                                KeyCode::Down => {
+                                    app.editor_chat_auto_scroll = false;
+                                    app.editor_chat_scroll =
+                                        app.editor_chat_scroll.saturating_add(2);
+                                }
+                                KeyCode::Char(c) => app.editor_chat_input_insert(c),
                                 _ => {}
                             },
                             FocusPane::Terminal => {
@@ -309,39 +382,47 @@ fn main() -> io::Result<()> {
                                     KeyCode::Char(c) => app.chat_input_insert(c),
                                     _ => {}
                                 },
-                                CenterTab::Editor => match key.code {
-                                    KeyCode::Enter => app.editor.newline(),
-                                    KeyCode::Backspace => app.editor.backspace(),
-                                    KeyCode::Left => {
-                                        if app.editor.cursor_x > 0 {
-                                            app.editor.cursor_x -= 1;
+                                CenterTab::Editor => {
+                                    if app.opened_file.is_some() {
+                                        match key.code {
+                                            KeyCode::Enter => app.editor.newline(),
+                                            KeyCode::Backspace => app.editor.backspace(),
+                                            KeyCode::Left => {
+                                                if app.editor.cursor_x > 0 {
+                                                    app.editor.cursor_x -= 1;
+                                                }
+                                            }
+                                            KeyCode::Right => {
+                                                let line_len =
+                                                    app.editor.lines[app.editor.cursor_y].len();
+                                                if app.editor.cursor_x < line_len {
+                                                    app.editor.cursor_x += 1;
+                                                }
+                                            }
+                                            KeyCode::Up => {
+                                                if app.editor.cursor_y > 0 {
+                                                    app.editor.cursor_y -= 1;
+                                                    let line_len =
+                                                        app.editor.lines[app.editor.cursor_y].len();
+                                                    app.editor.cursor_x =
+                                                        app.editor.cursor_x.min(line_len);
+                                                }
+                                            }
+                                            KeyCode::Down => {
+                                                if app.editor.cursor_y + 1 < app.editor.lines.len()
+                                                {
+                                                    app.editor.cursor_y += 1;
+                                                    let line_len =
+                                                        app.editor.lines[app.editor.cursor_y].len();
+                                                    app.editor.cursor_x =
+                                                        app.editor.cursor_x.min(line_len);
+                                                }
+                                            }
+                                            KeyCode::Char(c) => app.editor.insert_char(c),
+                                            _ => {}
                                         }
                                     }
-                                    KeyCode::Right => {
-                                        let line_len = app.editor.lines[app.editor.cursor_y].len();
-                                        if app.editor.cursor_x < line_len {
-                                            app.editor.cursor_x += 1;
-                                        }
-                                    }
-                                    KeyCode::Up => {
-                                        if app.editor.cursor_y > 0 {
-                                            app.editor.cursor_y -= 1;
-                                            let line_len =
-                                                app.editor.lines[app.editor.cursor_y].len();
-                                            app.editor.cursor_x = app.editor.cursor_x.min(line_len);
-                                        }
-                                    }
-                                    KeyCode::Down => {
-                                        if app.editor.cursor_y + 1 < app.editor.lines.len() {
-                                            app.editor.cursor_y += 1;
-                                            let line_len =
-                                                app.editor.lines[app.editor.cursor_y].len();
-                                            app.editor.cursor_x = app.editor.cursor_x.min(line_len);
-                                        }
-                                    }
-                                    KeyCode::Char(c) => app.editor.insert_char(c),
-                                    _ => {}
-                                },
+                                }
                             },
                             _ => {}
                         },

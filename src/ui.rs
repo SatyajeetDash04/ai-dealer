@@ -1,4 +1,4 @@
-use crate::app::{App, CenterTab, DirTab, FocusPane};
+use crate::app::{App, CenterTab, FocusPane};
 use crate::config::UiConfig;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -44,17 +44,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.left_collapsed {
         app.rects.sessions = Rect::default();
         app.rects.dir = Rect::default();
-        app.rects.dir_tab_1 = Rect::default();
-        app.rects.dir_tab_2 = Rect::default();
         app.rects.terminal = Rect::default();
         draw_left_collapsed(f, app, left_area, &cfg);
+    } else if app.center_tab == CenterTab::LlmTerminal {
+        let left = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(40), Constraint::Min(8)])
+            .split(left_area);
+
+        app.rects.sessions = left[0];
+        app.rects.dir = Rect::default();
+        app.rects.terminal = left[1];
+
+        draw_sessions(f, app, left[0], &cfg);
+        draw_terminal(f, app, left[1], &cfg);
     } else {
         let left = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Percentage(cfg.sessions_pct),
-                Constraint::Percentage(cfg.dir_pct),
-                Constraint::Min(cfg.terminal_min_height),
+                Constraint::Percentage(25),
+                Constraint::Percentage(45),
+                Constraint::Min(8),
             ])
             .split(left_area);
 
@@ -91,8 +101,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app.rects.system_host_row = Rect::default();
         app.rects.models = Rect::default();
         app.rects.status = Rect::default();
+        app.rects.editor_chat = Rect::default();
+        app.rects.editor_chat_input = Rect::default();
         draw_right_collapsed(f, right_area, &cfg);
-    } else {
+    } else if app.center_tab == CenterTab::LlmTerminal {
         let right = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -105,13 +117,36 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app.rects.system = right[0];
         app.rects.models = right[1];
         app.rects.status = right[2];
+        app.rects.editor_chat = Rect::default();
+        app.rects.editor_chat_input = Rect::default();
 
         draw_system(f, app, right[0], &cfg);
         draw_models(f, app, right[1], &cfg);
         draw_status_panel(f, app, right[2], &cfg);
+    } else {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(cfg.system_height),
+                Constraint::Percentage(30),
+                Constraint::Min(10),
+            ])
+            .split(right_area);
+
+        app.rects.system = right[0];
+        app.rects.models = right[1];
+        app.rects.status = Rect::default();
+
+        draw_system(f, app, right[0], &cfg);
+        draw_models(f, app, right[1], &cfg);
+        draw_editor_chat(f, app, right[2], &cfg);
     }
 
     draw_status_bar(f, &cfg, root[1]);
+
+    if app.picker.open {
+        draw_file_picker(f, app, &cfg);
+    }
 }
 
 fn draw_panel_rail(
@@ -271,111 +306,65 @@ fn draw_sessions(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
 
 fn draw_dir(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
-    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+
+    let title = if let Some(ref folder) = app.opened_folder {
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| folder.display().to_string());
+        format!(" Dir: {name} ")
+    } else {
+        " Dir (Empty - Ctrl+O) ".to_string()
+    };
 
     let block = Block::default()
+        .title(title)
         .borders(Borders::ALL)
         .border_style(pane_border_style(app.focus == FocusPane::Dir, cfg));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    if inner.height < 2 || inner.width < 4 {
+    if inner.height == 0 || inner.width == 0 {
         return;
     }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    let tab1 = cfg.dir_tabs.first().map(|s| s.as_str()).unwrap_or("Dir");
-    let tab2 = cfg.dir_tabs.get(1).map(|s| s.as_str()).unwrap_or("Help");
-
-    // Exact hitbox widths matching Ratatui Tabs padding (1 space left/right) + " │ " divider (3 chars)
-    let tab1_w = (tab1.chars().count() + 2) as u16;
-    let tab2_w = (tab2.chars().count() + 2) as u16;
-    let tab2_x = chunks[0].x.saturating_add(tab1_w).saturating_add(3);
-
-    app.rects.dir_tab_1 = Rect::new(chunks[0].x, chunks[0].y, tab1_w.min(chunks[0].width), 1);
-    app.rects.dir_tab_2 = Rect::new(
-        tab2_x,
-        chunks[0].y,
-        tab2_w.min(chunks[0].x + chunks[0].width.saturating_sub(tab2_x)),
-        1,
-    );
-
-    let selected = match app.dir_tab {
-        DirTab::Files => 0,
-        DirTab::Help => 1,
-    };
-    let tabs = Tabs::new(vec![tab1, tab2])
-        .select(selected)
-        .highlight_style(
-            Style::default()
-                .fg(focus_color)
-                .add_modifier(Modifier::BOLD),
+    if app.dir_entries.is_empty() {
+        f.render_widget(
+            Paragraph::new("No folder opened.\nPress Ctrl+O or click [Open File/Dir].")
+                .style(Style::default().fg(Color::DarkGray))
+                .wrap(Wrap { trim: true }),
+            inner,
         );
-    f.render_widget(tabs, chunks[0]);
-
-    match app.dir_tab {
-        DirTab::Files => {
-            let inner_h = chunks[1].height as usize;
-            let max_scroll = app.dir_entries.len().saturating_sub(inner_h.max(1));
-            if app.dir_scroll > max_scroll {
-                app.dir_scroll = max_scroll;
-            }
-
-            let items: Vec<ListItem> = app
-                .dir_entries
-                .iter()
-                .enumerate()
-                .skip(app.dir_scroll)
-                .take(inner_h.max(1))
-                .map(|(i, (name, is_dir))| {
-                    let icon = if *is_dir { "▸ " } else { "  " };
-                    let mut style = if *is_dir {
-                        Style::default().fg(focus_color)
-                    } else {
-                        Style::default().fg(Color::White)
-                    };
-                    if i == app.selected_dir_idx && app.focus == FocusPane::Dir {
-                        style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
-                    }
-                    ListItem::new(format!("{icon}{name}")).style(style)
-                })
-                .collect();
-
-            f.render_widget(List::new(items), chunks[1]);
-        }
-        DirTab::Help => {
-            let help_text = include_str!("../resources/help_commands.md");
-            let lines: Vec<Line> = help_text
-                .lines()
-                .map(|line| {
-                    if line.starts_with('#') {
-                        Line::from(Span::styled(
-                            line.trim_start_matches('#').trim().to_string(),
-                            Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                        ))
-                    } else {
-                        Line::from(line.replace("**", ""))
-                    }
-                })
-                .collect();
-
-            let max_scroll = (lines.len() as u16).saturating_sub(chunks[1].height);
-            if app.help_scroll > max_scroll {
-                app.help_scroll = max_scroll;
-            }
-
-            f.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .scroll((app.help_scroll, 0)),
-                chunks[1],
-            );
-        }
+        return;
     }
+
+    let inner_h = inner.height as usize;
+    let max_scroll = app.dir_entries.len().saturating_sub(inner_h.max(1));
+    if app.dir_scroll > max_scroll {
+        app.dir_scroll = max_scroll;
+    }
+
+    let items: Vec<ListItem> = app
+        .dir_entries
+        .iter()
+        .enumerate()
+        .skip(app.dir_scroll)
+        .take(inner_h.max(1))
+        .map(|(i, (name, is_dir))| {
+            let icon = if *is_dir { "▸ " } else { "  " };
+            let mut style = if *is_dir {
+                Style::default().fg(focus_color)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            if i == app.selected_dir_idx && app.focus == FocusPane::Dir {
+                style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+            }
+            ListItem::new(format!("{icon}{name}")).style(style)
+        })
+        .collect();
+
+    f.render_widget(List::new(items), inner);
 }
 
 fn draw_models(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
@@ -511,6 +500,207 @@ fn draw_status_panel(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
                 .border_style(pane_border_style(false, cfg)),
         );
     f.render_widget(p, area);
+}
+
+fn draw_editor_chat(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(3)])
+        .split(area);
+
+    app.rects.editor_chat = chunks[0];
+    app.rects.editor_chat_input = chunks[1];
+
+    let inner_w = chunks[0].width.saturating_sub(2).max(1) as usize;
+    let inner_h = chunks[0].height.saturating_sub(2);
+    let content_w = inner_w.saturating_sub(2).max(1);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for m in &app.editor_chat_messages {
+        let (badge, tint) = match m.role.as_str() {
+            "user" => (" YOU ", accent),
+            "assistant" => (" AI ", focus_color),
+            _ => (" SYS ", Color::Yellow),
+        };
+
+        lines.push(Line::from(Span::styled(
+            badge,
+            Style::default()
+                .fg(Color::Black)
+                .bg(tint)
+                .add_modifier(Modifier::BOLD),
+        )));
+
+        let rail_style = Style::default().fg(tint);
+        for raw_line in m.content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed == "---" || trimmed == "***" {
+                let rule = "─".repeat(content_w.min(40));
+                lines.push(Line::from(vec![
+                    Span::styled("│ ", rail_style),
+                    Span::styled(rule, Style::default().fg(Color::DarkGray)),
+                ]));
+            } else if trimmed.starts_with("```") {
+                lines.push(Line::from(vec![
+                    Span::styled("│ ", rail_style),
+                    Span::styled(raw_line.to_string(), Style::default().fg(Color::DarkGray)),
+                ]));
+            } else {
+                let md_spans = parse_markdown_line(raw_line, tint);
+                for row_spans in wrap_spans(md_spans, content_w) {
+                    let mut full = vec![Span::styled("│ ", rail_style)];
+                    full.extend(row_spans);
+                    lines.push(Line::from(full));
+                }
+            }
+        }
+        lines.push(Line::from(""));
+    }
+
+    if app.editor_chat_thinking {
+        lines.push(Line::from(vec![
+            Span::styled(
+                " AI ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(focus_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {} Thinking...", app.spinner_char()),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::ITALIC),
+            ),
+        ]));
+    }
+
+    let max_scroll = (lines.len() as u16).saturating_sub(inner_h);
+    if app.editor_chat_auto_scroll {
+        app.editor_chat_scroll = max_scroll;
+    } else if app.editor_chat_scroll > max_scroll {
+        app.editor_chat_scroll = max_scroll;
+    }
+
+    let ctx_badge = if app.editor_folder_context {
+        "ALL FILES"
+    } else {
+        "FILE"
+    };
+    let history = Paragraph::new(lines)
+        .scroll((app.editor_chat_scroll, 0))
+        .block(
+            Block::default()
+                .title(format!(" Editor AI [{ctx_badge}] "))
+                .borders(Borders::ALL)
+                .border_style(pane_border_style(app.focus == FocusPane::EditorChat, cfg)),
+        );
+    f.render_widget(history, chunks[0]);
+
+    f.render_widget(Clear, chunks[1]);
+    let max_visible = chunks[1].width.saturating_sub(2).max(1) as usize;
+    let total_chars = app.editor_chat_input.chars().count();
+    let cursor_pos = app.editor_chat_cursor.min(total_chars);
+
+    if cursor_pos < app.editor_chat_input_scroll {
+        app.editor_chat_input_scroll = cursor_pos;
+    } else if cursor_pos >= app.editor_chat_input_scroll + max_visible {
+        app.editor_chat_input_scroll = cursor_pos.saturating_sub(max_visible - 1);
+    }
+    if total_chars < max_visible {
+        app.editor_chat_input_scroll = 0;
+    } else if app.editor_chat_input_scroll > total_chars - max_visible + 1 {
+        app.editor_chat_input_scroll = total_chars - max_visible + 1;
+    }
+
+    let visible_text: String = app
+        .editor_chat_input
+        .chars()
+        .skip(app.editor_chat_input_scroll)
+        .take(max_visible)
+        .collect();
+
+    let input = Paragraph::new(visible_text).block(
+        Block::default()
+            .title(" Ask about code (/context-all) ")
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(app.focus == FocusPane::EditorChat, cfg)),
+    );
+    f.render_widget(input, chunks[1]);
+
+    if app.focus == FocusPane::EditorChat {
+        let visual_col = cursor_pos.saturating_sub(app.editor_chat_input_scroll) as u16;
+        let x = chunks[1]
+            .x
+            .saturating_add(1)
+            .saturating_add(visual_col)
+            .min(chunks[1].x + chunks[1].width.saturating_sub(2));
+        f.set_cursor_position((x, chunks[1].y.saturating_add(1)));
+    }
+}
+
+fn draw_file_picker(f: &mut Frame, app: &mut App, cfg: &UiConfig) {
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+    let area = f.area();
+    let popup = Rect::new(
+        area.width / 6,
+        area.height / 6,
+        (area.width * 2) / 3,
+        (area.height * 2) / 3,
+    );
+
+    f.render_widget(Clear, popup);
+
+    let items: Vec<ListItem> = app
+        .picker
+        .entries
+        .iter()
+        .enumerate()
+        .skip(app.picker.scroll)
+        .take(popup.height.saturating_sub(2) as usize)
+        .map(|(i, (name, is_dir))| {
+            let icon = if *is_dir { "▸ " } else { "  " };
+            let mut style = if *is_dir {
+                Style::default().fg(focus_color)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            if i == app.picker.selected {
+                style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+            }
+            ListItem::new(format!("{icon}{name}")).style(style)
+        })
+        .collect();
+
+    let cwd_str = app.picker.cwd.display().to_string();
+    let max_path_w = popup.width.saturating_sub(18) as usize;
+    let short_cwd: String = if cwd_str.chars().count() > max_path_w && max_path_w > 3 {
+        let tail: String = cwd_str
+            .chars()
+            .rev()
+            .take(max_path_w - 3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("...{tail}")
+    } else {
+        cwd_str
+    };
+
+    f.render_widget(
+        List::new(items).block(
+            Block::default()
+                .title(format!(" Open: {short_cwd} "))
+                .title_bottom(" Enter: Open | f/Space: Select Dir | Esc: Cancel ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(focus_color)),
+        ),
+        popup,
+    );
 }
 
 fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
@@ -661,7 +851,7 @@ fn draw_center_panel(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
         CenterTab::Editor => 1,
     };
 
-    let tabs = Tabs::new(vec!["1: LLM Terminal", "2: Editor"])
+    let tabs = Tabs::new(vec!["1: LLM Terminal", "2: LLM Code Editor"])
         .select(selected_idx)
         .highlight_style(
             Style::default()
@@ -676,7 +866,11 @@ fn draw_center_panel(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
     f.render_widget(tabs, chunks[0]);
 
     match app.center_tab {
-        CenterTab::LlmTerminal => draw_chat(f, app, chunks[1], cfg),
+        CenterTab::LlmTerminal => {
+            app.rects.open_picker_btn = Rect::default();
+            app.rects.launch_ext_editor_btn = Rect::default();
+            draw_chat(f, app, chunks[1], cfg);
+        }
         CenterTab::Editor => {
             app.rects.center_body = chunks[1];
             app.rects.chat_input = Rect::default();
@@ -971,7 +1165,69 @@ fn wrap_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Vec<Span<'stat
     rows
 }
 
-fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
+fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, cfg: &UiConfig) {
+    let accent = UiConfig::parse_color(&cfg.accent_color, Color::Green);
+    let focus_color = UiConfig::parse_color(&cfg.focus_color, Color::Cyan);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(area);
+
+    let open_label = " [Open File/Dir (Ctrl+O)] ";
+    let edit_label = format!(" [Edit in {}] ", app.config.editor_cmd);
+    let bar_cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(open_label.chars().count() as u16),
+            Constraint::Length(1),
+            Constraint::Length(edit_label.chars().count() as u16),
+            Constraint::Min(0),
+        ])
+        .split(chunks[0]);
+
+    app.rects.open_picker_btn = bar_cols[0];
+    app.rects.launch_ext_editor_btn = bar_cols[2];
+
+    f.render_widget(
+        Paragraph::new(open_label).style(
+            Style::default()
+                .fg(Color::Black)
+                .bg(focus_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        bar_cols[0],
+    );
+    f.render_widget(
+        Paragraph::new(edit_label).style(if app.opened_file.is_some() {
+            Style::default()
+                .fg(Color::Black)
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        }),
+        bar_cols[2],
+    );
+
+    if app.opened_file.is_none() {
+        app.rects.center_body = chunks[1];
+        f.render_widget(
+            Paragraph::new(
+                "No file open.\n\nClick [Open File/Dir (Ctrl+O)] to pick a file or folder.",
+            )
+            .style(Style::default().fg(Color::DarkGray))
+            .block(
+                Block::default()
+                    .title(" Editor ")
+                    .borders(Borders::ALL)
+                    .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
+            ),
+            chunks[1],
+        );
+        return;
+    }
+
     let text = app.editor.lines.join("\n");
     let p = Paragraph::new(text).block(
         Block::default()
@@ -979,19 +1235,19 @@ fn draw_editor(f: &mut Frame, app: &App, area: Rect, cfg: &UiConfig) {
             .borders(Borders::ALL)
             .border_style(pane_border_style(app.focus == FocusPane::Center, cfg)),
     );
-    f.render_widget(p, area);
+    f.render_widget(p, chunks[1]);
 
     if app.focus == FocusPane::Center {
-        let x = area
+        let x = chunks[1]
             .x
             .saturating_add(1)
             .saturating_add(app.editor.cursor_x as u16)
-            .min(area.x + area.width.saturating_sub(2));
-        let y = area
+            .min(chunks[1].x + chunks[1].width.saturating_sub(2));
+        let y = chunks[1]
             .y
             .saturating_add(1)
             .saturating_add(app.editor.cursor_y as u16)
-            .min(area.y + area.height.saturating_sub(2));
+            .min(chunks[1].y + chunks[1].height.saturating_sub(2));
         f.set_cursor_position((x, y));
     }
 }
@@ -1121,7 +1377,7 @@ fn draw_status_bar(f: &mut Frame, cfg: &UiConfig, area: Rect) {
     let fg = UiConfig::parse_color(&cfg.status_bar_fg, Color::Black);
     let bg = UiConfig::parse_color(&cfg.status_bar_bg, Color::Cyan);
     let bar = Paragraph::new(
-        " Tab: Pane | F1/C+K: Help | Ctrl+B/G: Fold L/R | Ctrl+E: Fold Chat | Ctrl+N: New | Ctrl+Q: Quit ",
+        " Tab: Pane | Ctrl+O: Open File/Dir | Ctrl+B/G: Fold L/R | Ctrl+E: Fold Chat | Ctrl+N: New | Ctrl+Q: Quit ",
     )
     .style(Style::default().fg(fg).bg(bg));
     f.render_widget(bar, area);

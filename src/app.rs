@@ -23,6 +23,7 @@ pub enum FocusPane {
     System,
     Models,
     Terminal,
+    EditorChat,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,10 +32,24 @@ pub enum CenterTab {
     Editor,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum DirTab {
-    Files,
-    Help,
+pub struct FilePicker {
+    pub open: bool,
+    pub cwd: PathBuf,
+    pub entries: Vec<(String, bool)>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+impl Default for FilePicker {
+    fn default() -> Self {
+        Self {
+            open: false,
+            cwd: data_root(),
+            entries: Vec::new(),
+            selected: 0,
+            scroll: 0,
+        }
+    }
 }
 
 pub struct LlmResponse {
@@ -135,17 +150,19 @@ impl MiniTerminal {
 pub struct UiRects {
     pub sessions: Rect,
     pub dir: Rect,
-    pub dir_tab_1: Rect,
-    pub dir_tab_2: Rect,
     pub center_tabs: Rect,
     pub center_tab_1: Rect,
     pub center_tab_2: Rect,
     pub center_body: Rect,
     pub chat_input: Rect,
+    pub open_picker_btn: Rect,
+    pub launch_ext_editor_btn: Rect,
     pub system: Rect,
     pub system_host_row: Rect,
     pub models: Rect,
     pub status: Rect,
+    pub editor_chat: Rect,
+    pub editor_chat_input: Rect,
     pub terminal: Rect,
     pub term_new_btn: Rect,
     pub term_next_btn: Rect,
@@ -158,8 +175,6 @@ pub struct App {
     pub config: UiConfig,
     pub focus: FocusPane,
     pub center_tab: CenterTab,
-    pub dir_tab: DirTab,
-    pub help_scroll: u16,
     pub active_device: usize,
     pub host_name: String,
     pub left_collapsed: bool,
@@ -189,6 +204,19 @@ pub struct App {
     pub dir_entries: Vec<(String, bool)>,
     pub selected_dir_idx: usize,
     pub dir_scroll: usize,
+    pub opened_folder: Option<PathBuf>,
+    pub opened_file: Option<PathBuf>,
+    pub picker: FilePicker,
+    pub pending_external_editor: bool,
+    pub editor_chat_messages: Vec<ChatMessage>,
+    pub editor_chat_input: String,
+    pub editor_chat_cursor: usize,
+    pub editor_chat_input_scroll: usize,
+    pub editor_chat_scroll: u16,
+    pub editor_chat_auto_scroll: bool,
+    pub editor_chat_thinking: bool,
+    pub editor_chat_rx: Option<Receiver<String>>,
+    pub editor_folder_context: bool,
     pub ram_limit_gb: u32,
     pub gpu_layers: i32,
     pub stats: SysStats,
@@ -225,8 +253,6 @@ impl App {
             config,
             focus: FocusPane::Center,
             center_tab: CenterTab::LlmTerminal,
-            dir_tab: DirTab::Files,
-            help_scroll: 0,
             active_device: 0,
             host_name: initial_host,
             left_collapsed: false,
@@ -256,6 +282,22 @@ impl App {
             dir_entries: Vec::new(),
             selected_dir_idx: 0,
             dir_scroll: 0,
+            opened_folder: None,
+            opened_file: None,
+            picker: FilePicker::default(),
+            pending_external_editor: false,
+            editor_chat_messages: vec![ChatMessage {
+                role: "system".into(),
+                content: "Editor AI ready. Open a file/folder or run /context-all.".into(),
+            }],
+            editor_chat_input: String::new(),
+            editor_chat_cursor: 0,
+            editor_chat_input_scroll: 0,
+            editor_chat_scroll: 0,
+            editor_chat_auto_scroll: true,
+            editor_chat_thinking: false,
+            editor_chat_rx: None,
+            editor_folder_context: false,
             ram_limit_gb,
             gpu_layers,
             stats: SysStats::default(),
@@ -267,7 +309,6 @@ impl App {
             rects: UiRects::default(),
             should_quit: false,
         };
-        app.refresh_dir();
         app.sync_device_from_session();
         app.check_ollama_status();
         app
@@ -290,6 +331,307 @@ impl App {
             });
             save_session(session);
             self.auto_scroll = true;
+        }
+    }
+
+    pub fn open_picker(&mut self) {
+        self.picker.open = true;
+        self.picker.cwd = self
+            .opened_folder
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| data_root()));
+        self.refresh_picker();
+    }
+
+    pub fn refresh_picker(&mut self) {
+        let mut entries = Vec::new();
+        if self.picker.cwd.parent().is_some() {
+            entries.push(("..".to_string(), true));
+        }
+        if let Ok(read) = fs::read_dir(&self.picker.cwd) {
+            let mut items: Vec<(String, bool)> = read
+                .flatten()
+                .map(|e| {
+                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    let name = e.file_name().to_string_lossy().to_string();
+                    (name, is_dir)
+                })
+                .collect();
+            items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            entries.extend(items);
+        }
+        self.picker.entries = entries;
+        self.picker.selected = 0;
+        self.picker.scroll = 0;
+    }
+
+    pub fn picker_enter(&mut self) {
+        let Some((name, is_dir)) = self.picker.entries.get(self.picker.selected).cloned() else {
+            return;
+        };
+        if is_dir {
+            if name == ".." {
+                if let Some(p) = self.picker.cwd.parent() {
+                    self.picker.cwd = p.to_path_buf();
+                }
+            } else {
+                self.picker.cwd.push(name);
+            }
+            self.refresh_picker();
+        } else {
+            let file_path = self.picker.cwd.join(&name);
+            self.open_file_in_editor(file_path);
+            self.picker.open = false;
+        }
+    }
+
+    pub fn picker_select_folder(&mut self) {
+        let target = if let Some((name, true)) = self.picker.entries.get(self.picker.selected) {
+            if name == ".." {
+                self.picker.cwd.clone()
+            } else {
+                self.picker.cwd.join(name)
+            }
+        } else {
+            self.picker.cwd.clone()
+        };
+        self.opened_folder = Some(target.clone());
+        self.current_dir = target;
+        self.refresh_dir();
+        self.picker.open = false;
+        self.center_tab = CenterTab::Editor;
+        self.focus = FocusPane::Dir;
+    }
+
+    pub fn open_file_in_editor(&mut self, path: PathBuf) {
+        if let Ok(content) = fs::read_to_string(&path) {
+            self.opened_file = Some(path.clone());
+            if let Some(parent) = path.parent() {
+                let parent_buf = parent.to_path_buf();
+                if self.opened_folder.as_ref() != Some(&parent_buf) {
+                    self.opened_folder = Some(parent_buf.clone());
+                    self.current_dir = parent_buf;
+                    self.refresh_dir();
+                }
+            }
+            self.editor.filename = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            self.editor.lines = content.lines().map(|s| s.to_string()).collect();
+            if self.editor.lines.is_empty() {
+                self.editor.lines.push(String::new());
+            }
+            self.editor.cursor_y = 0;
+            self.editor.cursor_x = 0;
+            self.center_tab = CenterTab::Editor;
+            self.focus = FocusPane::Center;
+        }
+    }
+
+    pub fn editor_chat_input_insert(&mut self, c: char) {
+        let byte_idx = self
+            .editor_chat_input
+            .char_indices()
+            .nth(self.editor_chat_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.editor_chat_input.len());
+        self.editor_chat_input.insert(byte_idx, c);
+        self.editor_chat_cursor += 1;
+    }
+
+    pub fn editor_chat_input_backspace(&mut self) {
+        if self.editor_chat_cursor > 0 {
+            self.editor_chat_cursor -= 1;
+            if let Some((byte_idx, _)) = self
+                .editor_chat_input
+                .char_indices()
+                .nth(self.editor_chat_cursor)
+            {
+                self.editor_chat_input.remove(byte_idx);
+            }
+        }
+    }
+
+    pub fn editor_chat_input_delete(&mut self) {
+        if let Some((byte_idx, _)) = self
+            .editor_chat_input
+            .char_indices()
+            .nth(self.editor_chat_cursor)
+        {
+            self.editor_chat_input.remove(byte_idx);
+        }
+    }
+
+    pub fn editor_chat_cursor_left(&mut self) {
+        self.editor_chat_cursor = self.editor_chat_cursor.saturating_sub(1);
+    }
+
+    pub fn editor_chat_cursor_right(&mut self) {
+        let len = self.editor_chat_input.chars().count();
+        if self.editor_chat_cursor < len {
+            self.editor_chat_cursor += 1;
+        }
+    }
+
+    pub fn editor_chat_cursor_home(&mut self) {
+        self.editor_chat_cursor = 0;
+    }
+
+    pub fn editor_chat_cursor_end(&mut self) {
+        self.editor_chat_cursor = self.editor_chat_input.chars().count();
+    }
+
+    pub fn build_editor_context(&self) -> String {
+        let mut ctx = String::new();
+        if let Some(ref fpath) = self.opened_file {
+            if let Ok(content) = fs::read_to_string(fpath) {
+                let snippet: String = content.chars().take(6000).collect();
+                ctx.push_str(&format!(
+                    "Active file ({}):\n```\n{}\n```\n\n",
+                    fpath.display(),
+                    snippet
+                ));
+            }
+        }
+        if self.editor_folder_context {
+            if let Some(ref folder) = self.opened_folder {
+                ctx.push_str(&format!("Folder context ({}):\n", folder.display()));
+                let mut total = 0usize;
+                if let Ok(read) = fs::read_dir(folder) {
+                    for entry in read.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            if let Ok(text) = fs::read_to_string(&p) {
+                                let part: String = text.chars().take(2000).collect();
+                                total += part.len();
+                                ctx.push_str(&format!(
+                                    "--- {} ---\n{}\n",
+                                    p.file_name().unwrap_or_default().to_string_lossy(),
+                                    part
+                                ));
+                                if total > 16000 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ctx
+    }
+
+    pub fn submit_editor_chat(&mut self) {
+        let prompt = self.editor_chat_input.trim().to_string();
+        if prompt.is_empty() || self.editor_chat_thinking {
+            return;
+        }
+        self.editor_chat_input.clear();
+        self.editor_chat_cursor = 0;
+        self.editor_chat_input_scroll = 0;
+        self.editor_chat_auto_scroll = true;
+
+        if prompt == "/clear" {
+            self.editor_chat_messages.clear();
+            self.editor_chat_scroll = 0;
+            return;
+        }
+        if prompt == "/context-all" || prompt == "/add-folder-context" {
+            self.editor_folder_context = !self.editor_folder_context;
+            let state = if self.editor_folder_context {
+                "ENABLED (all folder files attached)"
+            } else {
+                "DISABLED (active file only)"
+            };
+            self.editor_chat_messages.push(ChatMessage {
+                role: "system".into(),
+                content: format!("Folder context: {state}"),
+            });
+            return;
+        }
+
+        self.editor_chat_messages.push(ChatMessage {
+            role: "user".into(),
+            content: prompt.clone(),
+        });
+        self.editor_chat_thinking = true;
+
+        let ctx = self.build_editor_context();
+        let system_msg = if ctx.is_empty() {
+            "You are a concise coding assistant.".to_string()
+        } else {
+            format!("You are a concise coding assistant. Use this code context:\n\n{ctx}")
+        };
+
+        let model = self
+            .current_session()
+            .map(|s| s.model.clone())
+            .unwrap_or_else(default_model);
+        let session_device = self
+            .current_session()
+            .map(|s| s.device.clone())
+            .unwrap_or_else(|| self.host_name.clone());
+        let target_url = self
+            .config
+            .devices
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(&session_device))
+            .map(|d| d.ollama_url.as_str())
+            .unwrap_or_else(|| self.active_ollama_url());
+        let chat_url = format!("{}/api/chat", target_url.trim_end_matches('/'));
+        let gpu_layers = self.gpu_layers;
+        let num_ctx = self.config.default_num_ctx;
+        let num_predict = self.config.default_num_predict;
+
+        let (tx, rx) = mpsc::channel();
+        self.editor_chat_rx = Some(rx);
+
+        thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
+                .build();
+            let reply = match client {
+                Ok(c) => {
+                    let body = serde_json::json!({
+                        "model": model,
+                        "messages": [
+                            { "role": "system", "content": system_msg },
+                            { "role": "user", "content": prompt }
+                        ],
+                        "stream": false,
+                        "options": {
+                            "num_ctx": num_ctx,
+                            "num_gpu": gpu_layers,
+                            "num_predict": num_predict
+                        }
+                    });
+                    match c.post(&chat_url).json(&body).send() {
+                        Ok(res) => res
+                            .json::<serde_json::Value>()
+                            .ok()
+                            .and_then(|v| v["message"]["content"].as_str().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "[Empty response]".into()),
+                        Err(e) => format!("[Error]: {e}"),
+                    }
+                }
+                Err(e) => format!("[Client error]: {e}"),
+            };
+            let _ = tx.send(reply);
+        });
+    }
+
+    pub fn poll_editor_chat(&mut self) {
+        if let Some(rx) = &self.editor_chat_rx {
+            if let Ok(reply) = rx.try_recv() {
+                self.editor_chat_thinking = false;
+                self.editor_chat_messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: reply,
+                });
+                self.editor_chat_rx = None;
+                self.editor_chat_auto_scroll = true;
+            }
         }
     }
 
@@ -560,15 +902,6 @@ impl App {
         );
     }
 
-    pub fn toggle_help_tab(&mut self) {
-        self.left_collapsed = false;
-        self.dir_tab = match self.dir_tab {
-            DirTab::Files => DirTab::Help,
-            DirTab::Help => DirTab::Files,
-        };
-        self.focus = FocusPane::Dir;
-    }
-
     pub fn load_or_create_help_md(&self) -> String {
         let path = data_root().join("help.md");
         if let Ok(existing) = fs::read_to_string(&path) {
@@ -622,22 +955,17 @@ impl App {
             } else {
                 self.sessions_scroll = (self.sessions_scroll + delta as usize).min(max_idx);
             }
-        } else if !self.left_collapsed && in_rect(self.rects.dir) {
-            if self.dir_tab == DirTab::Help {
-                if delta < 0 {
-                    self.help_scroll = self.help_scroll.saturating_sub(delta.unsigned_abs() as u16);
-                } else {
-                    self.help_scroll = self.help_scroll.saturating_add(delta as u16);
-                }
+        } else if !self.left_collapsed
+            && self.center_tab == CenterTab::Editor
+            && in_rect(self.rects.dir)
+        {
+            let max_idx = self.dir_entries.len().saturating_sub(1);
+            if delta < 0 {
+                self.dir_scroll = self
+                    .dir_scroll
+                    .saturating_sub(delta.unsigned_abs() as usize);
             } else {
-                let max_idx = self.dir_entries.len().saturating_sub(1);
-                if delta < 0 {
-                    self.dir_scroll = self
-                        .dir_scroll
-                        .saturating_sub(delta.unsigned_abs() as usize);
-                } else {
-                    self.dir_scroll = (self.dir_scroll + delta as usize).min(max_idx);
-                }
+                self.dir_scroll = (self.dir_scroll + delta as usize).min(max_idx);
             }
         } else if !self.left_collapsed && in_rect(self.rects.terminal) {
             if let Some(term) = self.terminals.get_mut(self.active_terminal) {
@@ -663,6 +991,18 @@ impl App {
                     .saturating_sub(delta.unsigned_abs() as usize);
             } else {
                 self.models_scroll = (self.models_scroll + delta as usize).min(max_idx);
+            }
+        } else if !self.right_collapsed
+            && self.center_tab == CenterTab::Editor
+            && in_rect(self.rects.editor_chat)
+        {
+            self.editor_chat_auto_scroll = false;
+            if delta < 0 {
+                self.editor_chat_scroll = self
+                    .editor_chat_scroll
+                    .saturating_sub(delta.unsigned_abs() as u16);
+            } else {
+                self.editor_chat_scroll = self.editor_chat_scroll.saturating_add(delta as u16);
             }
         } else if !self.right_collapsed && in_rect(self.rects.status) {
             if delta < 0 {
@@ -956,7 +1296,7 @@ impl App {
     }
 
     pub fn poll_llm(&mut self) {
-        if !self.llm_rxs.is_empty() {
+        if !self.llm_rxs.is_empty() || self.editor_chat_thinking {
             self.spinner_tick = self.spinner_tick.wrapping_add(1);
         }
 
@@ -1054,25 +1394,17 @@ impl App {
                 if name == ".." {
                     if let Some(parent) = self.current_dir.parent() {
                         self.current_dir = parent.to_path_buf();
+                        self.opened_folder = Some(self.current_dir.clone());
                         self.refresh_dir();
                     }
                 } else {
                     self.current_dir.push(name);
+                    self.opened_folder = Some(self.current_dir.clone());
                     self.refresh_dir();
                 }
             } else {
                 let path = self.current_dir.join(&name);
-                if let Ok(content) = fs::read_to_string(&path) {
-                    self.editor.filename = name;
-                    self.editor.lines = content.lines().map(|s| s.to_string()).collect();
-                    if self.editor.lines.is_empty() {
-                        self.editor.lines.push(String::new());
-                    }
-                    self.editor.cursor_y = 0;
-                    self.editor.cursor_x = 0;
-                    self.center_tab = CenterTab::Editor;
-                    self.focus = FocusPane::Center;
-                }
+                self.open_file_in_editor(path);
             }
         }
     }
@@ -1182,6 +1514,10 @@ impl App {
     }
 
     pub fn handle_click(&mut self, col: u16, row: u16) {
+        if self.picker.open {
+            return;
+        }
+
         let in_rect =
             |r: Rect| col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
 
@@ -1191,6 +1527,14 @@ impl App {
         }
         if in_rect(self.rects.right_toggle_btn) {
             self.toggle_right_panel();
+            return;
+        }
+        if in_rect(self.rects.open_picker_btn) {
+            self.open_picker();
+            return;
+        }
+        if in_rect(self.rects.launch_ext_editor_btn) && self.opened_file.is_some() {
+            self.pending_external_editor = true;
             return;
         }
 
@@ -1217,18 +1561,10 @@ impl App {
                     }
                 }
                 return;
-            } else if in_rect(self.rects.dir_tab_1) {
-                self.dir_tab = DirTab::Files;
+            } else if self.center_tab == CenterTab::Editor && in_rect(self.rects.dir) {
                 self.focus = FocusPane::Dir;
-                return;
-            } else if in_rect(self.rects.dir_tab_2) {
-                self.dir_tab = DirTab::Help;
-                self.focus = FocusPane::Dir;
-                return;
-            } else if in_rect(self.rects.dir) {
-                self.focus = FocusPane::Dir;
-                if self.dir_tab == DirTab::Files && row > self.rects.dir.y + 1 {
-                    let clicked_row = self.dir_scroll + (row - self.rects.dir.y - 2) as usize;
+                if row > self.rects.dir.y {
+                    let clicked_row = self.dir_scroll + (row - self.rects.dir.y - 1) as usize;
                     if clicked_row < self.dir_entries.len() {
                         self.selected_dir_idx = clicked_row;
                         self.activate_dir_entry(clicked_row);
@@ -1258,6 +1594,11 @@ impl App {
                 return;
             } else if in_rect(self.rects.system) {
                 self.focus = FocusPane::System;
+                return;
+            } else if self.center_tab == CenterTab::Editor
+                && (in_rect(self.rects.editor_chat) || in_rect(self.rects.editor_chat_input))
+            {
+                self.focus = FocusPane::EditorChat;
                 return;
             } else if in_rect(self.rects.status) {
                 return;

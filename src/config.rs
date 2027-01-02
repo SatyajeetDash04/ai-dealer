@@ -9,11 +9,11 @@ pub struct DeviceConfig {
     pub name: String,
     pub ollama_url: String,
     #[serde(default)]
-    pub ssh_target: String, // e.g. "win-user@192.168.1.50" (leave empty for local)
+    pub ssh_target: String,
     #[serde(default = "default_local_port")]
-    pub local_port: u16, // e.g. 11435 on Linux
+    pub local_port: u16,
     #[serde(default = "default_remote_port")]
-    pub remote_port: u16, // e.g. 11434 on Windows
+    pub remote_port: u16,
 }
 
 fn default_local_port() -> u16 {
@@ -28,6 +28,8 @@ fn default_remote_port() -> u16 {
 pub struct UiConfig {
     #[serde(default = "default_models_dir")]
     pub models_dir: String,
+    #[serde(default = "default_editor_cmd")]
+    pub editor_cmd: String,
     #[serde(default = "default_left_col_pct")]
     pub left_col_pct: u16,
     #[serde(default = "default_center_col_pct")]
@@ -68,16 +70,15 @@ pub struct UiConfig {
     pub default_num_predict: i32,
     #[serde(default = "default_max_sessions")]
     pub max_sessions: usize,
-    #[serde(default = "default_help_tab_position")]
-    pub help_tab_position: String,
-    #[serde(default = "default_dir_tabs")]
-    pub dir_tabs: Vec<String>,
     #[serde(default = "default_devices")]
     pub devices: Vec<DeviceConfig>,
 }
 
 fn default_models_dir() -> String {
     data_root().join("models").display().to_string()
+}
+fn default_editor_cmd() -> String {
+    "nvim".into()
 }
 fn default_left_col_pct() -> u16 {
     24
@@ -139,12 +140,6 @@ fn default_num_predict() -> i32 {
 fn default_max_sessions() -> usize {
     20
 }
-fn default_help_tab_position() -> String {
-    "dir".to_string()
-}
-fn default_dir_tabs() -> Vec<String> {
-    vec!["Dir".to_string(), "Help".to_string()]
-}
 fn default_devices() -> Vec<DeviceConfig> {
     let local_host = sysinfo::System::host_name().unwrap_or_else(|| "localhost".into());
     vec![
@@ -158,7 +153,7 @@ fn default_devices() -> Vec<DeviceConfig> {
         DeviceConfig {
             name: "Windows-GPU".into(),
             ollama_url: "http://127.0.0.1:11435".into(),
-            ssh_target: String::new(), // set to "user@windows-ip" in ui_config.json
+            ssh_target: String::new(),
             local_port: 11435,
             remote_port: 11434,
         },
@@ -169,6 +164,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             models_dir: default_models_dir(),
+            editor_cmd: default_editor_cmd(),
             left_col_pct: default_left_col_pct(),
             center_col_pct: default_center_col_pct(),
             right_col_pct: default_right_col_pct(),
@@ -189,8 +185,6 @@ impl Default for UiConfig {
             default_num_ctx: default_num_ctx(),
             default_num_predict: default_num_predict(),
             max_sessions: default_max_sessions(),
-            help_tab_position: default_help_tab_position(),
-            dir_tabs: default_dir_tabs(),
             devices: default_devices(),
         }
     }

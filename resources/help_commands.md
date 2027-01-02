@@ -1,25 +1,27 @@
 # ai-dealer Help & Reference
 
+## Modes
+- **1: LLM Terminal** — Clean chat workspace (Sessions + Mini Terminal)
+- **2: LLM Code Editor** — Directory + Editor + Bottom-right Editor AI Assistant
+
 ## Keyboard Shortcuts
-- **Tab** — Cycle focus across panes
-- **F1 / Ctrl+K** — Toggle **Help** tab in the Directory pane
-- **Ctrl+B** — Collapse / expand **Left** panel
-- **Ctrl+G** — Collapse / expand **Right** panel
+- **Tab** — Cycle focus across panes in the current mode
+- **Ctrl+B / Ctrl+G** — Collapse / expand Left / Right sidebars
+- **Ctrl+O** — Open File/Folder picker popup (Editor Mode)
 - **Ctrl+E** — Collapse / expand all chat messages
 - **Ctrl+N** — New isolated session
 - **Ctrl+R / F2** — Rename current session
 - **Ctrl+D** — Close & delete current session
 - **Ctrl+L** — Clear current session chat
 - **Ctrl+H** — Toggle archived session history
-- **Ctrl+T** — New mini terminal tab
-- **Ctrl+]** — Switch to next mini terminal
-- **Ctrl+W** — Close active mini terminal
+- **Ctrl+T / Ctrl+] / Ctrl+W** — New / Next / Close mini terminal
 - **Ctrl+P** — Edit `models_dir` path inline
 - **Ctrl+U** — Reload `ui_config.json` & Tricks
 - **Ctrl+Q** — Quit `ai-dealer`
 
-## Slash Commands (LLM Terminal)
+## Slash Commands (LLM Terminal & Editor AI)
 - `/help` — Show this documentation (stored in `help.md`)
+- `/context-all` or `/add-folder-context` — Toggle including all files in the opened folder as context (Editor AI)
 - `/configure-add-device <name> <url> [ssh_target] [local_port] [remote_port]` — Add a device to `ui_config.json`
 - `/configure-edit-device <name> <url> [ssh_target] [local_port] [remote_port]` — Edit an existing device
 - `/configure-remove-device <name>` — Remove a device from `ui_config.json`
@@ -33,9 +35,8 @@
 - `/trick <name> [task]` — Run a Trick workflow as a system prompt
 - `/new-trick <name>` — Create a custom Trick `.md` template
 
-## Mouse Controls
-- Click **`Host: ◀ name ▶`** in the `System` pane to cycle local/remote SSH devices for the current session.
-- Click **`◀` / `▶`** on the full-height divider rails to collapse/expand sidebars.
-- Click **`[▼]` / `[▶]`** message headers to fold/unfold individual replies.
-- Click **`Dir`** / **`Help`** tabs in the Directory pane to switch views.
-- Hover over any pane and scroll the **mouse wheel** to scroll that pane independently.
+## Editor Picker Popup (`Ctrl+O`)
+- `↑` / `↓` — Move selection
+- `Enter` — Open highlighted file, or enter highlighted directory
+- `f` / `Space` — Open the currently highlighted **folder** (or current folder if on `..`)
+- `Esc` — Close popup
