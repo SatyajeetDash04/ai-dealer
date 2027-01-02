@@ -10,7 +10,7 @@ A Rust-based, cross-platform, mouse-friendly, multi-pane terminal UI (TUI) for r
   - **Runtime Device Configuration:** Add, edit, or remove devices directly from the LLM Terminal using `/configure-add-device`, `/configure-edit-device`, and `/configure-remove-device` (saved to `ui_config.json`).
   - **Remote Telemetry:** Displays `Host: ◀ <name> ▶` in the `System` pane. Polls local CPU/RAM/VRAM via `sysinfo` + `nvidia-smi`, and polls remote Windows CPU/RAM/VRAM over SSH via PowerShell (gracefully reporting `0/0M` VRAM on CPU-only machines and clearing stale stats if a poll fails).
 - **Centralized Help Resource (`resources/help_commands.md`):**
-  - **Single Source of Truth:** All shortcuts, slash commands, and mouse controls live in `resources/help_commands.md` and are embedded at compile time via `include_str!`.
+  - **Single Source of Truth:** All shortcuts,gslash commands, and mouse controls live in `resources/help_commands.md` and are embedded at compile time via `include_str!`.
   - **Tabbed Directory Pane (`Dir` | `Help`):** Click **`Help`** or press **`F1`** / **`Ctrl+K`** to toggle the scrollable Help cheat sheet.
   - **`/help` Command:** Auto-generates and loads `help.md` inside your data directory and renders it cleanly in the chat pane.
 - **Collapsible Sidebars with Full-Height Divider Rails:**
@@ -187,3 +187,4 @@ Inside the data root:
 ## License
 
 Original Rust source code in this repository is intended to be shared under the MIT License (add a `LICENSE` file if not yet included).
+
